@@ -138,7 +138,8 @@ _REASON_HINTS: dict[str, tuple[str, ...]] = {
     "spam": ("спам", "реклам", "spam", "advert"),
     "fake": ("обман", "мошен", "fraud", "scam"),
     "violence": ("насили", "violence"),
-    "drugs": ("незаконн", "товары и услуги", "goods and services", "наркоти", "drug"),
+    # specific first: sub-menu has "Drugs" next to "Other goods and services"
+    "drugs": ("наркот", "drug", "незаконн", "товары и услуги", "goods and services"),
     "porn": ("порнограф", "взросл", "adult content", "porn", "18+"),
     "personal": ("персональн", "личн", "personal", "privacy"),
     "copyright": ("авторск", "copyright"),
@@ -176,26 +177,36 @@ def _pick_option(result, reason_key: str) -> bytes | None:
 
 async def _report_message(client, request, peer, msg_id: int, reason_key: str,
                           note: str) -> None:
-    """Fetch the reason menu, pick one, then finalize with the comment."""
+    """Walk the server's reason menu until it accepts the report.
+
+    The flow is: empty option -> ChooseOption menu -> pick -> (sub-menu -> pick)
+    -> AddComment -> send comment. Some categories open a second menu; the loop
+    follows them instead of assuming a fixed depth.
+    """
     args = {"peer": peer, "id": [msg_id]}
-    first = await client.invoke(request(**args, option=b"", message=""))
+    result = await client.invoke(request(**args, option=b"", message=""))
+    seen: set[bytes] = set()
 
-    if isinstance(first, types.ReportResultChooseOption):
-        chosen = _pick_option(first, reason_key)
-        if chosen is None:
-            raise ValueError("сервер не прислал варианты причины")
-        final = await client.invoke(request(**args, option=chosen, message=""))
-    elif isinstance(first, types.ReportResultAddComment):
-        final = first
-    elif isinstance(first, types.ReportResultReported):
-        return
-    else:
-        raise ValueError(f"неизвестный ответ сервера: {type(first).__name__}")
+    for _ in range(6):
+        if isinstance(result, types.ReportResultReported):
+            return
 
-    if isinstance(final, types.ReportResultAddComment):
-        await client.invoke(request(**args, option=final.option, message=note))
-    elif not isinstance(final, types.ReportResultReported):
-        raise ValueError(f"неизвестный ответ сервера: {type(final).__name__}")
+        if isinstance(result, types.ReportResultAddComment):
+            comment = (note or "").strip() or REASON_NOTES.get(reason_key, "Нарушение правил платформы.")
+            await client.invoke(request(**args, option=result.option, message=comment))
+            return
+
+        if isinstance(result, types.ReportResultChooseOption):
+            chosen = _pick_option(result, reason_key)
+            if chosen is None or chosen in seen:
+                raise ValueError("сервер не прислал подходящую причину")
+            seen.add(chosen)
+            result = await client.invoke(request(**args, option=chosen, message=""))
+            continue
+
+        raise ValueError(f"неизвестный ответ сервера: {type(result).__name__}")
+
+    raise ValueError("сервер не завершил приём обращения")
 
 # a specific comment carries more weight in moderation than an empty one
 REASON_NOTES: dict[str, str] = {
@@ -275,9 +286,9 @@ async def run(
                                       "error": f"пауза {exc.value}с"})
         except Exception as exc:
             result["failed"] += 1
-            result["errors"].append(f"{name}: {type(exc).__name__}")
-            result["entries"].append({"name": name, "ok": False,
-                                      "error": type(exc).__name__})
+            detail = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+            result["errors"].append(f"{name}: {detail}")
+            result["entries"].append({"name": name, "ok": False, "error": detail[:160]})
             log.warning("session %s failed: %s", name, exc)
 
         if on_step is not None:
