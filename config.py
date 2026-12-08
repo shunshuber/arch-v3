@@ -1,0 +1,67 @@
+"""ARCH V3 — runtime settings.
+
+Bot accounts authenticate with the token alone; api_id/api_hash are required by
+Pyrogram's client layer but never validated for bots. Defaults below are the
+public Telegram Desktop pair, override them in .env if you have your own.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(BASE_DIR / ".env")
+
+# where monitoring notices land when ADMIN_IDS is empty
+DEFAULT_ADMIN = 8661362112
+
+
+@dataclass(frozen=True, slots=True)
+class Settings:
+    bot_token: str
+    api_id: int
+    api_hash: str
+    admins: tuple[int, ...]
+    banner: Path
+    sessions_dir: Path
+    logs_dir: Path
+    root: Path
+    channel_link: str
+    run_deadline: int
+
+
+def _load() -> Settings:
+    token = os.getenv("BOT_TOKEN", "").strip()
+    if not token:
+        raise SystemExit("BOT_TOKEN is empty — fill .env")
+
+    admins: list[int] = []
+    for chunk in os.getenv("ADMIN_IDS", "").replace(" ", "").split(","):
+        if chunk.lstrip("-").isdigit():
+            admins.append(int(chunk))
+    if not admins:
+        admins = [DEFAULT_ADMIN]
+
+    try:
+        deadline = int(os.getenv("RUN_DEADLINE", "0") or 0)
+    except ValueError:
+        deadline = 0
+
+    return Settings(
+        bot_token=token,
+        api_id=int(os.getenv("TG_API_ID", "6")),
+        api_hash=os.getenv("TG_API_HASH", "eb06d4abfb49dc3eeb1aeb98ae0f581e"),
+        admins=tuple(admins),
+        banner=BASE_DIR / "assets" / "banner.png",
+        sessions_dir=BASE_DIR / "sessions",
+        logs_dir=BASE_DIR / "logs",
+        root=BASE_DIR,
+        channel_link=os.getenv("CHANNEL_LINK", "https://t.me/+XKoOdo2v3igyNTli").strip(),
+        run_deadline=deadline,
+    )
+
+
+settings = _load()

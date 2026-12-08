@@ -1,0 +1,234 @@
+"""Menu rendering. Every string leaves through lexicon.sanitize()."""
+from __future__ import annotations
+
+from html import escape
+
+from lexicon import sanitize
+
+Row = tuple[tuple[str, str, str | None], ...]
+
+WELCOME = "<blockquote>⛄️ Добро пожаловать! Меню:</blockquote>"
+
+CATEGORIES = "<blockquote>⛄️ Выберите какую категорию методов открыть:</blockquote>"
+
+TARGETS = "<blockquote>⛄️ <b>Обычный:</b></blockquote>"
+
+PREMIUM_TARGETS = "<blockquote>⛄️ <b>Премиум:</b></blockquote>"
+
+BUTTONS: tuple[Row, ...] = (
+    (("🚀 Начать", "menu:start", "primary"),),
+    (
+        ("💳 Подписка", "menu:subscription", None),
+        ("👤 Профиль", "menu:profile", None),
+    ),
+)
+
+CATEGORY_BUTTONS: tuple[Row, ...] = (
+    (
+        ("Обычный", "cat:basic", "primary"),
+        ("Премиум", "cat:premium", "primary"),
+    ),
+)
+
+# kinds map one-to-one onto what the internal API can actually receive
+TARGET_BUTTONS: tuple[Row, ...] = (
+    (
+        ("Пользователь", "rep:user", None),
+        ("Бот", "rep:bot", None),
+    ),
+    (
+        ("Канал", "rep:channel", None),
+        ("Группа", "rep:group", None),
+    ),
+    (("Сообщение", "rep:message", None),),
+    (("← Назад", "menu:home", None),),
+)
+
+REASONS = "<blockquote>⛄ <b>Выберите причину обращения:</b></blockquote>"
+
+NOTE_PROMPT = "<blockquote>⛄ <b>Отправьте текст обращения:</b></blockquote>"
+
+# keys match report.REASON_LABELS — the raw API needs them verbatim
+REASON_BUTTONS: tuple[Row, ...] = (
+    (
+        ("🚫 Спам", "why:spam", None),
+        ("🎭 Обман", "why:fake", None),
+    ),
+    (
+        ("⚔️ Насилие", "why:violence", None),
+        ("💊 Наркотики", "why:drugs", None),
+    ),
+    (
+        ("🔞 Взрослый контент", "why:porn", None),
+        ("🪪 Персональные данные", "why:personal", None),
+    ),
+    (
+        ("©️ Авторские права", "why:copyright", None),
+        ("📄 Другое", "why:other", None),
+    ),
+    (("← Назад", "menu:targets", None),),
+)
+
+NOTE_BUTTONS: tuple[Row, ...] = (
+    (("⏭ Без текста", "note:skip", None),),
+)
+
+GATE = (
+    "<blockquote>⛄️ <b>Доступ к боту</b></blockquote>\n\n"
+    "Для работы с ботом требуется подписка на канал сообщества."
+)
+
+GATE_BUTTONS: tuple[Row, ...] = (
+    (("📡 Получить ссылку", "gate:join", "primary"),),
+    (("✅ Проверить", "gate:check", None),),
+)
+
+TARGET_LABELS: dict[str, str] = {
+    "user": "Пользователь",
+    "bot": "Бот",
+    "channel": "Канал",
+    "group": "Группа",
+    "message": "Сообщение",
+}
+
+STUBS: dict[str, str] = {
+    "menu:subscription": "Управление подпиской появится в ближайшем обновлении.",
+    "menu:profile": "Профиль появится в ближайшем обновлении.",
+}
+
+
+def menu_caption() -> str:
+    return sanitize(WELCOME, limit=1024)
+
+
+def category_caption() -> str:
+    return sanitize(CATEGORIES, limit=1024)
+
+
+def target_caption() -> str:
+    return sanitize(TARGETS, limit=1024)
+
+
+def premium_caption() -> str:
+    return sanitize(PREMIUM_TARGETS, limit=1024)
+
+
+def reason_caption(note: str = "") -> str:
+    body = "⛄ <b>Выберите причину обращения:</b>"
+    if note:
+        body += f"\n\n✏️ <i>{escape(note)}</i>"
+    return sanitize(f"<blockquote>{body}</blockquote>", limit=1024)
+
+
+def note_prompt() -> str:
+    return sanitize(NOTE_PROMPT, limit=1024)
+
+
+def gate_caption() -> str:
+    return sanitize(GATE, limit=1024)
+
+
+def gate_link(link: str) -> str:
+    return sanitize(
+        f"<blockquote>⛄️ <b>Ссылка на вход</b></blockquote>\n\n"
+        f'<a href="{escape(link)}">Перейти в канал</a>\n'
+        f"Ссылка действует 60 секунд и только для вас.",
+        limit=1024,
+    )
+
+
+def gate_opened() -> str:
+    return sanitize(
+        "<blockquote>⛄️ <b>Доступ открыт</b></blockquote>\n\nСсылка погашена.",
+        limit=1024,
+    )
+
+
+def gate_unavailable() -> str:
+    return sanitize("⚠️ Выдача ссылок временно недоступна.", limit=200)
+
+
+def sessions_loaded(count: int, total: int) -> str:
+    return sanitize(
+        f"<blockquote>⛄️ <b>Сессии приняты</b></blockquote>\n\n"
+        f"<b>Загружено:</b> {count}\n"
+        f"<b>В пуле:</b> {total}",
+        limit=1024,
+    )
+
+
+def channel_bound(title: str, cid: int) -> str:
+    return sanitize(
+        f"<blockquote>⛄️ <b>Канал привязан</b></blockquote>\n\n"
+        f"<b>Канал:</b> {escape(title)}\n"
+        f"<b>ID:</b> <code>{cid}</code>",
+        limit=1024,
+    )
+
+
+def monitor_started(label: str) -> str:
+    return sanitize(
+        f"<blockquote>⛄️ <b>Цель под наблюдением</b></blockquote>\n\n"
+        f"<b>Объект:</b> {escape(label)}",
+        limit=1024,
+    )
+
+
+def monitor_gone(label: str, initiator: int | None = None) -> str:
+    body = (
+        f"<blockquote>⛄️ <b>Цель удалена</b></blockquote>\n\n"
+        f"<b>Объект:</b> {escape(label)}\n"
+    )
+    if initiator:
+        body += f"<b>Инициатор:</b> <code>{initiator}</code>\n"
+    body += "Наблюдение завершено."
+    return sanitize(body, limit=1024)
+
+
+def stub_answer(data: str) -> str:
+    return sanitize(STUBS.get(data, "Раздел недоступен."), limit=200)
+
+
+TARGET_PROMPTS: dict[str, str] = {
+    "user": "Отправьте ссылку/юзернейм на пользователя:",
+    "bot": "Отправьте ссылку/юзернейм на бота:",
+    "channel": "Отправьте ссылку на канал:",
+    "group": "Отправьте ссылку на группу:",
+    "message": "Отправьте ссылку на сообщение:",
+}
+
+
+def target_prompt(kind: str) -> str:
+    line = TARGET_PROMPTS.get(kind, TARGET_PROMPTS["user"])
+    return sanitize(f"<blockquote>⛄️ <b>{line}</b></blockquote>", limit=1024)
+
+
+def progress_text(done: int, total: int) -> str:
+    return sanitize(
+        f"⏳ <b>Обработка</b>\n<code>{done} / {total}</code>",
+        limit=200,
+    )
+
+
+# braille spinner: characters only, no artwork — just enough to show it's alive
+_SPINNER: tuple[str, ...] = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
+
+
+def sending_caption(frame: int, done: int, total: int) -> str:
+    spin = _SPINNER[frame % len(_SPINNER)]
+    filled = 10 if total and done >= total else (
+        0 if not total else round(10 * done / total)
+    )
+    bar = "▰" * filled + "▱" * (10 - filled)
+    return sanitize(
+        f"⛄ <b>Отправка...</b> {spin}\n\n"
+        f"<code>{bar}</code> {done} / {total}",
+        limit=1024,
+    )
+
+
+def summary_text(result: dict, reason_label: str = "") -> str:
+    lines = [f"<b>Успешно:</b> {result['ok']} из {result['total']}"]
+    if reason_label:
+        lines.append(f"<b>Причина:</b> {reason_label}")
+    return sanitize("\n".join(lines), limit=1024)

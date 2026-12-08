@@ -1,0 +1,17 @@
+# never commit: live accounts, tokens, runtime state
+.env
+sessions/
+sessions_export.tar.gz
+logs/
+monitors.json
+channel.json
+state/
+state.tar.gz
+state.enc
+.venv/
+__pycache__/
+*.pyc
+bot.out
+bot.err
+check.txt
+sessions_check.txt

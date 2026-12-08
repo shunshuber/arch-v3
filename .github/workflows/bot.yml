@@ -1,0 +1,108 @@
+name: arch-v3
+
+# 24/7 emulation on free runners: the job lives 5h45m, the next scheduled run is
+# already queued and starts the moment this one exits. Concurrency keeps exactly
+# one instance polling the token — two would split getUpdates between them.
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arch-v3
+  cancel-in-progress: false
+
+jobs:
+  bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # The cache is the only place sessions can live on a disposable runner.
+      # In a public repo, workflows from forks can restore base-branch caches
+      # and run without secrets, so what sits there is ciphertext.
+      - name: restore state
+        uses: actions/cache/restore@v4
+        with:
+          path: state.enc
+          key: state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            state-
+
+      - name: unpack state
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+        run: |
+          if [ -z "$STATE_KEY" ]; then
+            echo "STATE_KEY secret is missing — refusing to continue"; exit 1
+          fi
+          if [ -f state.enc ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -in state.enc -out state.tar.gz -pass env:STATE_KEY
+            tar -xzf state.tar.gz -C .
+            echo "sessions: $(ls -1 sessions/*.session 2>/dev/null | wc -l)"
+          else
+            echo "no cached state — first run"
+          fi
+
+      - name: seed sessions
+        env:
+          SESSIONS_B64: ${{ secrets.SESSIONS_B64 }}
+        run: |
+          if [ -z "$SESSIONS_B64" ]; then
+            echo "no seed secret, skipping"; exit 0
+          fi
+          if [ "$(ls -1 sessions/*.session 2>/dev/null | wc -l)" -gt 0 ]; then
+            echo "sessions already restored from cache"; exit 0
+          fi
+          echo "$SESSIONS_B64" | base64 -d > /tmp/sessions.tar.gz
+          mkdir -p sessions
+          tar -xzf /tmp/sessions.tar.gz -C sessions/
+          rm -f /tmp/sessions.tar.gz
+          echo "seeded: $(ls -1 sessions/*.session | wc -l)"
+
+      - name: run bot
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          ADMIN_IDS: ${{ secrets.ADMIN_IDS }}
+          RUN_DEADLINE: "20700"
+        run: python main.py
+
+      - name: pack state
+        if: always()
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+        run: |
+          if [ -z "$STATE_KEY" ]; then
+            echo "STATE_KEY secret is missing — nothing to save"; exit 0
+          fi
+          mkdir -p state/logs
+          cp -r sessions state/sessions 2>/dev/null || true
+          ls -1t logs/*.txt 2>/dev/null | tail -n +101 | xargs -r rm -f
+          cp -r logs/. state/logs/ 2>/dev/null || true
+          cp monitors.json state/ 2>/dev/null || true
+          cp channel.json state/ 2>/dev/null || true
+          tar -czf state.tar.gz -C state .
+          openssl enc -aes-256-cbc -pbkdf2 -salt -in state.tar.gz -out state.enc -pass env:STATE_KEY
+          rm -f state.tar.gz
+
+      - name: save state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: state.enc
+          key: state-${{ github.run_id }}-${{ github.run_attempt }}
