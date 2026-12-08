@@ -51,9 +51,13 @@ jobs:
             echo "STATE_KEY secret is missing — refusing to continue"; exit 1
           fi
           if [ -f state.enc ]; then
-            openssl enc -d -aes-256-cbc -pbkdf2 -in state.enc -out state.tar.gz -pass env:STATE_KEY
-            tar -xzf state.tar.gz -C .
-            echo "sessions: $(ls -1 sessions/*.session 2>/dev/null | wc -l)"
+            if openssl enc -d -aes-256-cbc -pbkdf2 -in state.enc -out state.tar.gz -pass env:STATE_KEY; then
+              tar -xzf state.tar.gz -C .
+              echo "sessions: $(ls -1 sessions/*.session 2>/dev/null | wc -l)"
+            else
+              echo "cached state unreadable (key rotated?) — starting fresh"
+              rm -f state.tar.gz
+            fi
           else
             echo "no cached state — first run"
           fi
