@@ -107,14 +107,82 @@ class SessionPool:
         )
 
 
-# messages.report takes a raw option string; the set is narrower than reportPeer's
-_MESSAGE_OPTIONS: dict[str, bytes] = {
-    "spam": b"spam",
-    "fake": b"fake",
-    "violence": b"violence",
-    "porn": b"porn",
-    "copyright": b"copyright",
+# messages.report works in two/three steps. With an empty option the server
+# returns a menu of MessageReportOption objects; option is an opaque token from
+# that menu, not a literal reason name. A made-up token gives OPTION_INVALID.
+_REASON_EXACT: dict[str, tuple[str, ...]] = {
+    "spam": ("spam", "спам"),
+    "fake": ("scam or fraud", "мошенничество", "обман"),
+    "violence": ("violence", "насилие"),
+    "drugs": ("illegal goods and services", "незаконные товары и услуги", "наркотики"),
+    "porn": ("illegal adult content", "порнография", "взрослый контент"),
+    "personal": ("personal data", "персональные данные"),
+    "copyright": ("copyright", "авторское право"),
+    "other": ("other", "другое"),
 }
+
+_REASON_HINTS: dict[str, tuple[str, ...]] = {
+    "spam": ("спам", "реклам", "spam", "advert"),
+    "fake": ("обман", "мошен", "fraud", "scam"),
+    "violence": ("насили", "violence"),
+    "drugs": ("незаконн", "товары и услуги", "goods and services", "наркоти", "drug"),
+    "porn": ("порнограф", "взросл", "adult content", "porn", "18+"),
+    "personal": ("персональн", "личн", "personal", "privacy"),
+    "copyright": ("авторск", "copyright"),
+    "other": ("другое", "other"),
+}
+
+# Telegram appends meta entries that are not moderation reasons
+_MENU_SKIP = ("report by report id", "по id", "report id")
+
+
+def _pick_option(result, reason_key: str) -> bytes | None:
+    """Match the server's localized menu against our reason, never its meta entries."""
+    options = [item for item in (getattr(result, "options", None) or [])
+               if not any(skip in (item.text or "").lower() for skip in _MENU_SKIP)]
+    if not options:
+        return None
+
+    def find(hints, exact: bool):
+        for hint in hints:
+            for item in options:
+                text = (item.text or "").lower()
+                matched = text == hint if exact else hint in text
+                if matched:
+                    return item.option
+        return None
+
+    chosen = find(_REASON_EXACT.get(reason_key, ()), True)
+    if chosen is None:
+        chosen = find(_REASON_HINTS.get(reason_key, ()), False)
+    if chosen is None:
+        # a catch-all is safer than picking a wrong specific reason
+        chosen = find(_REASON_EXACT["other"] + ("i don't like it", "мне не нравится"), True)
+    return chosen or options[0].option
+
+
+async def _report_message(client, request, peer, msg_id: int, reason_key: str,
+                          note: str) -> None:
+    """Fetch the reason menu, pick one, then finalize with the comment."""
+    args = {"peer": peer, "id": [msg_id]}
+    first = await client.invoke(request(**args, option=b"", message=""))
+
+    if isinstance(first, types.ReportResultChooseOption):
+        chosen = _pick_option(first, reason_key)
+        if chosen is None:
+            raise ValueError("сервер не прислал варианты причины")
+        final = await client.invoke(request(**args, option=chosen, message=""))
+    elif isinstance(first, types.ReportResultAddComment):
+        final = first
+    elif isinstance(first, types.ReportResultReported):
+        return
+    else:
+        raise ValueError(f"неизвестный ответ сервера: {type(first).__name__}")
+
+    if isinstance(final, types.ReportResultAddComment):
+        await client.invoke(request(**args, option=final.option, message=note))
+    elif not isinstance(final, types.ReportResultReported):
+        raise ValueError(f"неизвестный ответ сервера: {type(final).__name__}")
 
 # a specific comment carries more weight in moderation than an empty one
 REASON_NOTES: dict[str, str] = {
@@ -159,7 +227,6 @@ async def run(
                 if chunk.strip()]
     default_note = REASON_NOTES[reason_key]
     reason = reason_for(reason_key)
-    option = _MESSAGE_OPTIONS.get(reason_key, b"other")
     report_peer = _report_peer_request()
     report_message = _report_message_request()
 
@@ -174,14 +241,8 @@ async def run(
                     if not msg_id.isdigit():
                         raise ValueError("ссылка на сообщение без номера")
                     peer = await client.resolve_peer(chat_ref)
-                    await client.invoke(
-                        report_message(
-                            peer=peer,
-                            id=[int(msg_id)],
-                            option=option,
-                            message=session_note,
-                        )
-                    )
+                    await _report_message(client, report_message, peer,
+                                          int(msg_id), reason_key, session_note)
                 else:
                     peer = await client.resolve_peer(peer_ref)
                     await client.invoke(
