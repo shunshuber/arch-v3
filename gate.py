@@ -51,8 +51,11 @@ class Gate:
     async def allowed(
         self, session: ClientSession, user_id: int, *, refresh: bool = False
     ) -> bool:
-        if user_id in self.admins or not self.enabled():
+        if user_id in self.admins:
             return True
+        # unbound channel means the gate cannot verify anything: fail closed
+        if not self.enabled():
+            return False
         now = time.monotonic()
         cached = self._cache.get(user_id)
         if cached and not refresh and now - cached[0] < CACHE_TTL:

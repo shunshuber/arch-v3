@@ -128,6 +128,14 @@ def gate_caption() -> str:
     return sanitize(GATE, limit=1024)
 
 
+def maintenance_caption() -> str:
+    return sanitize(
+        "<blockquote>⛄️ <b>Технические работы</b></blockquote>\n\n"
+        "Приём обращений временно приостановлен. Загляните позже.",
+        limit=1024,
+    )
+
+
 def gate_link(link: str) -> str:
     return sanitize(
         f"<blockquote>⛄️ <b>Ссылка на вход</b></blockquote>\n\n"

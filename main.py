@@ -106,21 +106,25 @@ async def permitted(user_id: int, *, refresh: bool = False) -> bool:
 async def show_gate(chat_id: int, message_id: int | None = None) -> None:
     if http is None:
         return
+    if access.enabled():
+        caption, buttons = ui.gate_caption(), ui.GATE_BUTTONS
+    else:
+        # nothing to check against yet — no menu, no invite, just a hold
+        caption, buttons = ui.maintenance_caption(), ()
     if message_id:
         try:
             await api.edit_menu(http, chat_id, message_id, settings.banner,
-                                ui.gate_caption(), ui.GATE_BUTTONS)
+                                caption, buttons)
             return
         except Exception:
             log.info("gate edit failed for chat %s", chat_id)
     try:
-        await api.send_menu(http, chat_id, settings.banner,
-                            ui.gate_caption(), ui.GATE_BUTTONS)
+        await api.send_menu(http, chat_id, settings.banner, caption, buttons)
     except Exception:
         log.exception("gate delivery failed for chat %s", chat_id)
         try:
             await api.call(http, "sendMessage", chat_id=chat_id,
-                           text=ui.gate_caption(), parse_mode="HTML")
+                           text=caption, parse_mode="HTML")
         except Exception:
             pass
 
