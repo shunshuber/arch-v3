@@ -335,7 +335,7 @@ async def handle_message(msg: dict) -> None:
                        text=ui.target_prompt(kind), parse_mode="HTML")
         return
 
-    QUEUED[chat_id] = (kind, text)
+    QUEUED[chat_id] = (report.kind_for_target(kind, text), text)
     await api.send_menu(http, chat_id, settings.banner,
                         ui.reason_caption(), ui.REASON_BUTTONS)
 
@@ -395,6 +395,7 @@ async def run_job(chat_id: int, target: str, kind: str, reason: str,
                   note: str = "") -> None:
     if http is None:
         return
+    kind = report.kind_for_target(kind, target)
 
     total = pool.count()
     if total == 0:

@@ -82,6 +82,19 @@ def normalise(target: str) -> str:
     return value
 
 
+def kind_for_target(kind: str, target: str) -> str:
+    """A link carrying a message id is a message report, whatever button was hit.
+
+    resolve_peer() rejects "username/123" outright, so passing such a target to
+    the peer-reporting API yields UsernameInvalid instead of doing any work.
+    """
+    if kind != "message":
+        _, separator, tail = normalise(target).partition("/")
+        if separator and tail.isdigit():
+            return "message"
+    return kind
+
+
 class SessionPool:
     def __init__(self, directory: Path, api_id: int, api_hash: str) -> None:
         self.directory = directory
@@ -219,6 +232,7 @@ async def run(
 
     if reason_key not in REASON_LABELS:
         reason_key = "other"
+    kind = kind_for_target(kind, target)
     peer_ref = normalise(target)
     raw_note = (note or "").strip()
     # several variants separated by a --- line are rotated one per session, so a

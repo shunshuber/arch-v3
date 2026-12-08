@@ -25,7 +25,7 @@ from pyrogram.errors import (
     UsernameNotOccupied,
 )
 
-from report import SessionPool, normalise
+from report import SessionPool, kind_for_target, normalise
 
 log = logging.getLogger("monitor")
 
@@ -100,6 +100,7 @@ class TargetMonitor:
         return owner, "user"
 
     async def watch(self, chat_id: int, target: str, kind: str) -> dict | None:
+        kind = kind_for_target(kind, target)
         async with self._session() as client:
             if client is None:
                 return None
