@@ -20,6 +20,7 @@ from pathlib import Path
 from aiohttp import ClientSession, ClientTimeout
 
 import binding
+import captcha
 import gate as gating
 import monitor as monitoring
 import report
@@ -103,25 +104,20 @@ async def permitted(user_id: int, *, refresh: bool = False) -> bool:
     return await access.allowed(http, user_id, refresh=refresh)
 
 
-async def show_gate(chat_id: int, message_id: int | None = None) -> None:
+async def paint(chat_id: int, message_id: int | None, caption: str, buttons) -> None:
     if http is None:
         return
-    if access.enabled():
-        caption, buttons = ui.gate_caption(), ui.GATE_BUTTONS
-    else:
-        # nothing to check against yet — no menu, no invite, just a hold
-        caption, buttons = ui.maintenance_caption(), ()
     if message_id:
         try:
             await api.edit_menu(http, chat_id, message_id, settings.banner,
                                 caption, buttons)
             return
         except Exception:
-            log.info("gate edit failed for chat %s", chat_id)
+            log.info("screen edit failed for chat %s", chat_id)
     try:
         await api.send_menu(http, chat_id, settings.banner, caption, buttons)
     except Exception:
-        log.exception("gate delivery failed for chat %s", chat_id)
+        log.exception("screen delivery failed for chat %s", chat_id)
         try:
             await api.call(http, "sendMessage", chat_id=chat_id,
                            text=caption, parse_mode="HTML")
@@ -130,16 +126,22 @@ async def show_gate(chat_id: int, message_id: int | None = None) -> None:
 
 
 async def show_menu(chat_id: int, message_id: int | None = None) -> None:
-    if http is None:
-        return
-    if message_id:
-        try:
-            await api.edit_menu(http, chat_id, message_id, settings.banner,
-                                ui.menu_caption(), ui.BUTTONS)
-            return
-        except Exception:
-            log.exception("menu edit failed for chat %s", chat_id)
-    await api.send_menu(http, chat_id, settings.banner, ui.menu_caption(), ui.BUTTONS)
+    await paint(chat_id, message_id, ui.menu_caption(), ui.BUTTONS)
+
+
+async def show_gate(chat_id: int, message_id: int | None = None) -> None:
+    if access.enabled():
+        await paint(chat_id, message_id, ui.gate_caption(), ui.GATE_BUTTONS)
+    else:
+        # nothing to check against yet — no menu, no invite, just a hold
+        await paint(chat_id, message_id, ui.maintenance_caption(), ())
+
+
+async def show_captcha(chat_id: int, user_id: int, message_id: int | None = None,
+                       wrong: bool = False) -> None:
+    a, b, options = captcha.issue(user_id)
+    await paint(chat_id, message_id, ui.captcha_caption(a, b, wrong),
+                ui.captcha_buttons(options))
 
 
 # --------------------------------------------------------------------------
@@ -266,6 +268,10 @@ async def handle_message(msg: dict) -> None:
     user_id = (msg.get("from") or {}).get("id") or chat_id
     text = (msg.get("text") or msg.get("caption") or "").strip()
     log.info("rx message %s in %s: %r", msg["message_id"], chat_id, text[:80])
+
+    if user_id not in settings.admins and not captcha.is_verified(user_id):
+        await show_captcha(chat_id, user_id)
+        return
 
     if not await permitted(user_id):
         await show_gate(chat_id)
@@ -470,6 +476,29 @@ def write_log(target: str, kind: str, reason: str, result: dict,
     return path
 
 
+async def captcha_callback(cb: dict, chat_id: int, user_id: int,
+                           message_id: int | None, data: str) -> None:
+    if http is None:
+        return
+    if captcha.blocked(user_id):
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"],
+                       text="Слишком много попыток. Подождите минуту.",
+                       show_alert=True)
+        return
+    if not captcha.verify(user_id, data[4:]):
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"],
+                       text="Неверно.")
+        await show_captcha(chat_id, user_id, message_id, wrong=True)
+        return
+    captcha.mark(user_id)
+    await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"],
+                   text="Готово.")
+    if await permitted(user_id):
+        await show_menu(chat_id, message_id)
+    else:
+        await show_gate(chat_id, message_id)
+
+
 async def handle_callback(cb: dict) -> None:
     if http is None:
         return
@@ -491,6 +520,15 @@ async def handle_callback(cb: dict) -> None:
         except Exception:
             log.exception("screen edit failed for chat %s", chat_id)
             await api.send_menu(http, chat_id, settings.banner, caption, buttons)
+
+    if data.startswith("cpt:"):
+        await captcha_callback(cb, chat_id, user_id, message_id, data)
+        return
+
+    if user_id not in settings.admins and not captcha.is_verified(user_id):
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        await show_captcha(chat_id, user_id, message_id)
+        return
 
     # the gate's own buttons must work before membership is confirmed
     if data == "gate:join":

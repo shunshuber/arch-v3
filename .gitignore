@@ -17,3 +17,4 @@ check.txt
 sessions_check.txt
 .state_key
 .sessions_b64
+verified.json

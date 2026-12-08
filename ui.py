@@ -136,6 +136,23 @@ def maintenance_caption() -> str:
     )
 
 
+def captcha_caption(a: int, b: int, wrong: bool = False) -> str:
+    head = "Неверно. Попробуйте ещё:" if wrong else "Подтвердите, что вы не робот:"
+    return sanitize(
+        f"<blockquote>⛄️ <b>Подтверждение</b></blockquote>\n\n"
+        f"{head}\n<b>{a} + {b} = ?</b>",
+        limit=1024,
+    )
+
+
+def captcha_buttons(options: tuple[int, ...]) -> tuple[Row, ...]:
+    rows = []
+    for index in range(0, len(options), 2):
+        pair = options[index:index + 2]
+        rows.append(tuple((str(value), f"cpt:{value}", None) for value in pair))
+    return tuple(rows)
+
+
 def gate_link(link: str) -> str:
     return sanitize(
         f"<blockquote>⛄️ <b>Ссылка на вход</b></blockquote>\n\n"

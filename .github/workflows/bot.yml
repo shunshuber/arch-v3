@@ -101,6 +101,7 @@ jobs:
           cp -r logs/. state/logs/ 2>/dev/null || true
           cp monitors.json state/ 2>/dev/null || true
           cp channel.json state/ 2>/dev/null || true
+          cp verified.json state/ 2>/dev/null || true
           tar -czf state.tar.gz -C state .
           openssl enc -aes-256-cbc -pbkdf2 -salt -in state.tar.gz -out state.enc -pass env:STATE_KEY
           rm -f state.tar.gz
