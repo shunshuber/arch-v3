@@ -95,9 +95,35 @@ class TargetMonitor:
                 if recovered:
                     item["link"] = recovered
                     changed = True
+        # one target = one watch entry. Several users can subscribe to it, but
+        # only one notice goes out when it disappears.
+        merged: list[dict] = []
+        by_target: dict[str, dict] = {}
+        for item in items:
+            key = normalise(str(item.get("target") or ""))
+            existing = by_target.get(key) if key else None
+            if existing is None:
+                merged.append(item)
+                if key:
+                    by_target[key] = item
+                continue
+            subscribers = existing.setdefault("subscribers",
+                                              [existing.get("chat_id")])
+            for value in [item.get("chat_id")] + list(item.get("subscribers") or []):
+                if value and value not in subscribers:
+                    subscribers.append(value)
+                    changed = True
+            if item.get("link") and not existing.get("link"):
+                existing["link"] = item["link"]
+                changed = True
+            existing["hits"] = max(int(existing.get("hits") or 0),
+                                   int(item.get("hits") or 0))
+            changed = True
+        if len(merged) != len(items):
+            changed = True
         if changed:
-            self._write(items)
-        return items
+            self._write(merged)
+        return merged
 
     def _write(self, items: list[dict]) -> None:
         try:
@@ -171,16 +197,22 @@ class TargetMonitor:
         )
         ref = username or owner.id
 
+        key = normalise(target)
         for existing in self.items:
-            if existing["chat_id"] == chat_id and existing["target"] == target:
-                # entries written before the link existed get it on re-watch
+            if (key and normalise(str(existing.get("target") or "")) == key):
+                subscribers = existing.setdefault("subscribers",
+                                                  [existing.get("chat_id")])
+                if chat_id not in subscribers:
+                    subscribers.append(chat_id)
                 if link and not existing.get("link"):
                     existing["link"] = link
-                    self._save()
+                self._save()
+                log.info("monitoring %s: subscriber %s added", label, chat_id)
                 return existing
 
         entry = {
             "chat_id": chat_id,
+            "subscribers": [chat_id],
             "kind": owner_kind,
             "target": target,
             "owner": ref,

@@ -77,11 +77,13 @@ async def notify_gone(entry: dict) -> None:
     if http is None:
         return
     owner = entry.get("chat_id")
-    targets = {settings.log_channel_id}
-    if owner and owner not in settings.admins:
-        targets.add(owner)
+    subscribers = list(entry.get("subscribers") or ([owner] if owner else []))
+    # one target, one log-channel notice; every subscriber gets one personal copy
+    targets = {settings.log_channel_id} | {
+        value for value in subscribers if value not in settings.admins
+    }
     for target in targets:
-        initiator = None if target == owner else owner
+        initiator = None if target in subscribers else (owner or None)
         try:
             await api.call(http, "sendMessage", chat_id=target,
                            text=ui.monitor_gone(entry["label"], initiator,
