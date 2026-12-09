@@ -128,14 +128,17 @@ def gate_caption() -> str:
     return sanitize(GATE, limit=1024)
 
 
-def ref_caption(count: int) -> str:
-    return sanitize(
+def ref_caption(count: int, link: str = "") -> str:
+    body = (
         "<blockquote>⛄️ <b>Доступ по приглашениям</b></blockquote>\n\n"
         f"<b>Приглашено:</b> {count} из 2\n\n"
         "Откройте свою ссылку и пригласите двух человек. "
-        "После этого доступ к боту откроется навсегда.",
-        limit=1024,
+        "После этого доступ к боту откроется навсегда."
     )
+    if link:
+        # beside the button, the same link stays copyable as plain text
+        body += f"\n\n<b>Ваша ссылка:</b>\n<code>{escape(link)}</code>"
+    return sanitize(body, limit=1024)
 
 
 def ref_buttons(link: str) -> tuple[Row, ...]:

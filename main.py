@@ -141,8 +141,9 @@ async def show_gate(chat_id: int, message_id: int | None = None) -> None:
 
 async def show_ref(chat_id: int, user_id: int,
                    message_id: int | None = None) -> None:
-    await paint(chat_id, message_id, ui.ref_caption(refs.count(user_id)),
-                ui.ref_buttons(refs.link(user_id)))
+    link = refs.link(user_id)
+    await paint(chat_id, message_id, ui.ref_caption(refs.count(user_id), link),
+                ui.ref_buttons(link))
 
 
 async def accept_referral(text: str, invitee: int) -> None:
