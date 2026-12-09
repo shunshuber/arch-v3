@@ -75,15 +75,15 @@ def notice_link(entry: dict) -> str:
 
 
 async def notify_gone(entry: dict) -> None:
-    """Deleted targets go to the log channel; the requester gets a personal copy."""
+    """Deleted targets go to the log channel, the operator and subscribers."""
     if http is None:
         return
     owner = entry.get("chat_id")
     subscribers = list(entry.get("subscribers") or ([owner] if owner else []))
-    # one target, one log-channel notice; every subscriber gets one personal copy
-    targets = {settings.log_channel_id} | {
-        value for value in subscribers if value not in settings.admins
-    }
+    # one log-channel notice, one operator notice, one per subscriber — a set
+    # keeps an admin who also requested the watch from getting a duplicate
+    targets = ({settings.log_channel_id} | set(settings.admins)
+               | set(subscribers))
     for target in targets:
         initiator = None if target in subscribers else (owner or None)
         try:
