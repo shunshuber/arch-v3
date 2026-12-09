@@ -73,11 +73,13 @@ def notice_link(entry: dict) -> str:
 
 
 async def notify_gone(entry: dict) -> None:
-    """Deletion notices go to the owner and always to the operator."""
+    """Deleted targets go to the log channel; the requester gets a personal copy."""
     if http is None:
         return
     owner = entry.get("chat_id")
-    targets = set(settings.admins) | {owner}
+    targets = {settings.log_channel_id}
+    if owner and owner not in settings.admins:
+        targets.add(owner)
     for target in targets:
         initiator = None if target == owner else owner
         try:
@@ -567,11 +569,9 @@ async def run_job(chat_id: int, target: str, kind: str, reason: str,
     await edit(ui.summary_text(result, label))
 
     try:
-        detailed = chat_id in settings.admins
-        path = write_log(target, kind, reason, result, detailed=detailed)
-        # the operator's copy goes to the log channel, not into the admin's DM
-        destination = settings.log_channel_id if detailed else chat_id
-        await api.send_document(http, destination, path, caption="📄 <b>Отчёт</b>")
+        path = write_log(target, kind, reason, result,
+                         detailed=chat_id in settings.admins)
+        await api.send_document(http, chat_id, path, caption="📄 <b>Отчёт</b>")
     except Exception:
         log.exception("log delivery failed for chat %s", chat_id)
 
