@@ -23,6 +23,7 @@ import binding
 import captcha
 import gate as gating
 import monitor as monitoring
+import refs
 import report
 import ui
 from botapi import BotAPI
@@ -138,6 +139,30 @@ async def show_gate(chat_id: int, message_id: int | None = None) -> None:
         await paint(chat_id, message_id, ui.maintenance_caption(), ())
 
 
+async def show_ref(chat_id: int, user_id: int,
+                   message_id: int | None = None) -> None:
+    await paint(chat_id, message_id, ui.ref_caption(refs.count(user_id)),
+                ui.ref_buttons(refs.link(user_id)))
+
+
+async def accept_referral(text: str, invitee: int) -> None:
+    """A /start with a ref code credits the referrer, silently for the guest."""
+    parts = text.split(maxsplit=1)
+    if len(parts) != 2 or not parts[1].startswith("ref_"):
+        return
+    owner = refs.owner(parts[1][4:].strip())
+    result = refs.invite(owner, invitee)
+    if result is None:
+        return
+    _count, fresh = result
+    if fresh:
+        try:
+            await api.call(http, "sendMessage", chat_id=owner,
+                           text=ui.ref_ready(), parse_mode="HTML")
+        except Exception as exc:
+            log.warning("referral notice to %s failed: %s", owner, exc)
+
+
 async def show_captcha(chat_id: int, user_id: int, message_id: int | None = None,
                        wrong: bool = False) -> None:
     a, b, options = captcha.issue(user_id)
@@ -248,7 +273,10 @@ async def watch_join(chat_id: int, user_id: int, message_id: int, link: str) -> 
             except Exception:
                 pass
             log.info("gate opened for %s", user_id)
-            await show_menu(chat_id)
+            if refs.active(user_id, settings.admins):
+                await show_menu(chat_id)
+            else:
+                await show_ref(chat_id, user_id)
             return
     except asyncio.CancelledError:
         raise
@@ -270,12 +298,20 @@ async def handle_message(msg: dict) -> None:
     text = (msg.get("text") or msg.get("caption") or "").strip()
     log.info("rx message %s in %s: %r", msg["message_id"], chat_id, text[:80])
 
+    # an invite link must be credited before the guest hits the captcha
+    if text.startswith("/start"):
+        await accept_referral(text, user_id)
+
     if user_id not in settings.admins and not captcha.is_verified(user_id):
         await show_captcha(chat_id, user_id)
         return
 
     if not await permitted(user_id):
         await show_gate(chat_id)
+        return
+
+    if not refs.active(user_id, settings.admins):
+        await show_ref(chat_id, user_id)
         return
 
     if user_id in settings.admins and msg.get("document"):
@@ -498,7 +534,10 @@ async def captcha_callback(cb: dict, chat_id: int, user_id: int,
     await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"],
                    text="Готово.")
     if await permitted(user_id):
-        await show_menu(chat_id, message_id)
+        if refs.active(user_id, settings.admins):
+            await show_menu(chat_id, message_id)
+        else:
+            await show_ref(chat_id, user_id, message_id)
     else:
         await show_gate(chat_id, message_id)
 
@@ -547,14 +586,28 @@ async def handle_callback(cb: dict) -> None:
             text="Доступ открыт." if ok else "Подписка пока не найдена.",
         )
         if ok:
-            await show_menu(chat_id, message_id)
+            if refs.active(user_id, settings.admins):
+                await show_menu(chat_id, message_id)
+            else:
+                await show_ref(chat_id, user_id, message_id)
         else:
             await show_gate(chat_id, message_id)
         return
 
-    if not await permitted(user_id):
+    if data == "ref:check":
+        count = refs.count(user_id)
+        ready = refs.active(user_id, settings.admins)
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"],
+                       text=ui.ref_answer(count, ready))
+        if ready:
+            await show_menu(chat_id, message_id)
+        else:
+            await show_ref(chat_id, user_id, message_id)
+        return
+
+    if not refs.active(user_id, settings.admins):
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
-        await show_gate(chat_id, message_id)
+        await show_ref(chat_id, user_id, message_id)
         return
 
     if data == "menu:start":
@@ -690,9 +743,11 @@ async def main() -> None:
     http = ClientSession(timeout=ClientTimeout(total=POLL_TIMEOUT + 30))
 
     me = await api.call(http, "getMe")
-    log.info("online as @%s (id %s), sessions: %s, channel: %s",
+    refs.bind_username(me["username"])
+    granted = len(refs.load().get("granted") or {})
+    log.info("online as @%s (id %s), sessions: %s, channel: %s, refs: %s granted",
              me["username"], me["id"], pool.count(),
-             binding.channel_id() or "not bound")
+             binding.channel_id() or "not bound", granted)
 
     if binding.channel_id():
         try:

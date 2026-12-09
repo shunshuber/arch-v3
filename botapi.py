@@ -27,9 +27,13 @@ class BotAPI:
         for row in buttons:
             line = []
             for text, data, style in row:
-                button: dict[str, str] = {"text": text, "callback_data": data}
-                if with_style and style:
-                    button["style"] = style
+                button: dict[str, str] = {"text": text}
+                if data.startswith(("http://", "https://")):
+                    button["url"] = data
+                else:
+                    button["callback_data"] = data
+                    if with_style and style:
+                        button["style"] = style
                 line.append(button)
             rows.append(line)
         return {"inline_keyboard": rows}

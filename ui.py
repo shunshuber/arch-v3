@@ -128,6 +128,39 @@ def gate_caption() -> str:
     return sanitize(GATE, limit=1024)
 
 
+def ref_caption(count: int) -> str:
+    return sanitize(
+        "<blockquote>⛄️ <b>Доступ по приглашениям</b></blockquote>\n\n"
+        f"<b>Приглашено:</b> {count} из 2\n\n"
+        "Откройте свою ссылку и пригласите двух человек. "
+        "После этого доступ к боту откроется навсегда.",
+        limit=1024,
+    )
+
+
+def ref_buttons(link: str) -> tuple[Row, ...]:
+    rows: list[Row] = []
+    if link:
+        rows.append((("👥 Пригласить двух", link, "primary"),))
+    rows.append((("🔄 Проверить", "ref:check", None),))
+    rows.append((("← Назад", "menu:home", None),))
+    return tuple(rows)
+
+
+def ref_ready() -> str:
+    return sanitize(
+        "<blockquote>⛄️ <b>Доступ открыт</b></blockquote>\n\n"
+        "Приглашено 2 человека. Бот доступен постоянно.",
+        limit=1024,
+    )
+
+
+def ref_answer(count: int, ready: bool) -> str:
+    if ready:
+        return sanitize("Доступ открыт.", limit=200)
+    return sanitize(f"Приглашено {count} из 2.", limit=200)
+
+
 def maintenance_caption() -> str:
     return sanitize(
         "<blockquote>⛄️ <b>Технические работы</b></blockquote>\n\n"
