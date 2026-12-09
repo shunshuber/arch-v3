@@ -763,6 +763,7 @@ async def main() -> None:
 
     me = await api.call(http, "getMe")
     refs.bind_username(me["username"])
+    refs.purge()
     granted = len(refs.load().get("granted") or {})
     log.info("online as @%s (id %s), sessions: %s, channel: %s, refs: %s granted",
              me["username"], me["id"], pool.count(),

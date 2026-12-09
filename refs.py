@@ -24,7 +24,35 @@ log = logging.getLogger("refs")
 
 FILE = settings.root / "refs.json"
 NEEDED = 2
+# operator-ordered removal from the referral store; idempotent across boots
+PURGE_IDS = (8901835539, 8997099937)   # @policiaofrussia, @eraser_support
 _username = ""
+
+
+def purge() -> None:
+    """Drop the listed users from every referral bucket, on every boot."""
+    data = load()
+    keys = {str(value) for value in PURGE_IDS}
+    changed = False
+    for field in ("codes", "invited", "granted", "pending"):
+        bucket = data.get(field) or {}
+        for key in keys:
+            if bucket.pop(key, None) is not None:
+                changed = True
+    # the same ids can sit as guests under somebody else's referral list
+    for uid, guests in list((data.get("invited") or {}).items()):
+        kept = [item for item in (guests or []) if str(item) not in keys]
+        if len(kept) != len(guests or []):
+            data["invited"][uid] = kept
+            changed = True
+    kept_used = [item for item in (data.get("used") or [])
+                 if str(item) not in keys]
+    if len(kept_used) != len(data.get("used") or []):
+        data["used"] = kept_used
+        changed = True
+    if changed:
+        _save(data)
+        log.info("refs: purged %s", ", ".join(sorted(keys)))
 
 
 def bind_username(name: str) -> None:
