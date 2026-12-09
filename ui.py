@@ -103,7 +103,6 @@ TARGET_LABELS: dict[str, str] = {
 
 STUBS: dict[str, str] = {
     "menu:subscription": "Управление подпиской появится в ближайшем обновлении.",
-    "menu:profile": "Профиль появится в ближайшем обновлении.",
 }
 
 
@@ -267,6 +266,99 @@ def monitor_gone(label: str, initiator: int | None = None,
         body += f"<b>Инициатор:</b> <code>{initiator}</code>\n"
     body += "Наблюдение завершено."
     return sanitize(body, limit=1024)
+
+
+def admin_caption(stats: dict) -> str:
+    return sanitize(
+        "<blockquote>⛄️ <b>Панель управления</b></blockquote>\n\n"
+        f"<b>Пользователей:</b> {stats['users']}\n"
+        f"<b>Доступ открыт:</b> {stats['granted']}\n"
+        f"<b>Наблюдений:</b> {stats['watches']}\n"
+        f"<b>Сессий:</b> {stats['sessions']}\n"
+        f"<b>Каналы:</b> {stats['channels']}",
+        limit=1024,
+    )
+
+
+ADMIN_BUTTONS: tuple[Row, ...] = (
+    (("📊 Обновить", "admin:stats", "primary"),),
+    (
+        ("✅ Выдать доступ", "admin:grant", None),
+        ("🚫 Забрать доступ", "admin:revoke", None),
+    ),
+    (("👁 Наблюдатели", "admin:monitors", None),),
+    (("📢 Рассылка", "admin:broadcast", None),),
+    (("← Назад", "menu:home", None),),
+)
+
+
+def admin_monitor_caption(total: int, shown: int) -> str:
+    return sanitize(
+        "<blockquote>⛄️ <b>Наблюдатели</b></blockquote>\n\n"
+        f"<b>Всего:</b> {total} · <b>Показано:</b> {shown}",
+        limit=1024,
+    )
+
+
+def admin_monitor_buttons(entries: list[tuple[int, str]]) -> tuple[Row, ...]:
+    rows: list[Row] = [
+        ((f"🗑 {label[:38]}", f"adm:del:{index}", None),)
+        for index, label in entries
+    ]
+    rows.append((("🗑 Удалить все", "adm:delall", None),))
+    rows.append((("← В панель", "admin:menu", None),))
+    return tuple(rows)
+
+
+def admin_prompt_caption(action: str) -> str:
+    prompts = {
+        "grant": "Пришлите id пользователя, которому открыть доступ.",
+        "revoke": "Пришлите id пользователя, у которого забрать доступ.",
+        "broadcast": "Пришлите текст рассылки.",
+    }
+    return sanitize(
+        "<blockquote>⛄️ <b>Панель управления</b></blockquote>\n\n"
+        f"{prompts.get(action, 'Пришлите значение.')}",
+        limit=1024,
+    )
+
+
+def admin_done_caption(text: str) -> str:
+    return sanitize(
+        f"<blockquote>⛄️ <b>Готово</b></blockquote>\n\n{escape(text)}",
+        limit=1024,
+    )
+
+
+def access_revoked() -> str:
+    return sanitize(
+        "<blockquote>⛄️ <b>Доступ закрыт</b></blockquote>\n\n"
+        "Обратитесь к администратору.",
+        limit=1024,
+    )
+
+
+def profile_caption(user_id: int, username: str, invited: int,
+                    ready: bool, channels: str, link: str) -> str:
+    body = (
+        "<blockquote>⛄️ <b>Профиль</b></blockquote>\n\n"
+        f"<b>ID:</b> <code>{user_id}</code>\n"
+    )
+    if username:
+        body += f"<b>Имя:</b> @{escape(username)}\n"
+    body += (
+        f"<b>Приглашено:</b> {invited} из 2\n"
+        f"<b>Доступ:</b> {'открыт' if ready else 'закрыт'}\n"
+        f"<b>Каналы:</b> {channels}"
+    )
+    if link:
+        body += f"\n\n<b>Ваша ссылка:</b>\n<code>{escape(link)}</code>"
+    return sanitize(body, limit=1024)
+
+
+PROFILE_BUTTONS: tuple[Row, ...] = (
+    (("← Назад", "menu:home", None),),
+)
 
 
 def stub_answer(data: str) -> str:

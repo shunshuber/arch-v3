@@ -55,6 +55,41 @@ def purge() -> None:
         log.info("refs: purged %s", ", ".join(sorted(keys)))
 
 
+def grant(user_id: int) -> None:
+    """Operator override: permanent access, independent of invite count."""
+    data = load()
+    data.setdefault("granted", {})[str(user_id)] = round(time.time(), 3)
+    _save(data)
+    log.info("refs: granted %s by operator", user_id)
+
+
+def revoke(user_id: int) -> None:
+    """Take the access away and drop the invites that produced it."""
+    data = load()
+    key = str(user_id)
+    granted = data.get("granted") or {}
+    invited = data.get("invited") or {}
+    guests = invited.pop(key, None) or []
+    used = {str(item) for item in (data.get("used") or [])}
+    for guest in guests:
+        used.discard(str(guest))
+    data["used"] = sorted(used, key=lambda value: int(value) if value.isdigit() else 0)
+    pending = data.get("pending") or {}
+    pending.pop(key, None)
+    granted.pop(key, None)
+    _save(data)
+    log.info("refs: revoked %s by operator", user_id)
+
+
+def total_users() -> int:
+    data = load()
+    ids = set(data.get("codes") or {})
+    ids |= set(data.get("invited") or {})
+    ids |= set(data.get("granted") or {})
+    ids |= set(data.get("pending") or {})
+    return len(ids)
+
+
 def bind_username(name: str) -> None:
     global _username
     _username = name.strip().lstrip("@")

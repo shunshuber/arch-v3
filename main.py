@@ -56,6 +56,8 @@ QUEUED: dict[int, tuple[str, str]] = {}
 READY: dict[int, tuple[str, str, str]] = {}
 # chats that are currently expected to send that text
 AWAIT_NOTE: set[int] = set()
+# chat_id -> admin action awaiting an id or a broadcast text
+AWAIT_ADMIN: dict[int, str] = {}
 # user_id -> task watching a freshly issued invite
 GATE_TASKS: dict[int, asyncio.Task] = {}
 # the second, mandatory channel has its own invites and watchers
@@ -147,6 +149,35 @@ async def paint(chat_id: int, message_id: int | None, caption: str, buttons) -> 
 
 async def show_menu(chat_id: int, message_id: int | None = None) -> None:
     await paint(chat_id, message_id, ui.menu_caption(), ui.BUTTONS)
+
+
+def admin_stats() -> dict:
+    channels = (
+        ("✅" if binding.channel_id() else "❌") + " / " +
+        ("✅" if log_access.enabled() else "❌")
+    )
+    return {
+        "users": refs.total_users(),
+        "granted": len(refs.load().get("granted") or {}),
+        "watches": len(watcher.items),
+        "sessions": pool.count(),
+        "channels": channels,
+    }
+
+
+async def show_admin(chat_id: int, message_id: int | None = None) -> None:
+    await paint(chat_id, message_id, ui.admin_caption(admin_stats()),
+                ui.ADMIN_BUTTONS)
+
+
+async def show_admin_monitors(chat_id: int, message_id: int | None = None) -> None:
+    entries = [
+        (index, str(item.get("label") or item.get("target") or index))
+        for index, item in enumerate(watcher.items[:30])
+    ]
+    await paint(chat_id, message_id,
+                ui.admin_monitor_caption(len(watcher.items), len(entries)),
+                ui.admin_monitor_buttons(entries))
 
 
 async def show_gate(chat_id: int, message_id: int | None = None) -> None:
@@ -367,6 +398,63 @@ async def watch_join2(chat_id: int, user_id: int, message_id: int, link: str) ->
 
 
 # --------------------------------------------------------------------------
+# admin console
+# --------------------------------------------------------------------------
+
+async def admin_input(chat_id: int, text: str) -> None:
+    if http is None:
+        return
+    action = AWAIT_ADMIN.pop(chat_id, None)
+    if not action:
+        return
+    if action == "broadcast":
+        message = sanitize(text, limit=3000)
+        if not message:
+            await api.call(http, "sendMessage", chat_id=chat_id,
+                           text=ui.admin_done_caption("Текст пуст."),
+                           parse_mode="HTML")
+            return
+        ids = [int(value) for value in (refs.load().get("codes") or {})
+               if str(value).isdigit()]
+        sent = failed = 0
+        for uid in ids:
+            try:
+                await api.call(http, "sendMessage", chat_id=uid, text=message,
+                               parse_mode="HTML")
+                sent += 1
+            except Exception:
+                failed += 1
+            await asyncio.sleep(0.05)
+        await api.call(http, "sendMessage", chat_id=chat_id,
+                       text=ui.admin_done_caption(
+                           f"Отправлено: {sent}. Не доставлено: {failed}."),
+                       parse_mode="HTML")
+        return
+
+    value = (text or "").strip()
+    uid = int(value) if value.lstrip("-").isdigit() else 0
+    if not uid:
+        AWAIT_ADMIN[chat_id] = action
+        await api.call(http, "sendMessage", chat_id=chat_id,
+                       text=ui.admin_prompt_caption(action), parse_mode="HTML")
+        return
+    if action == "grant":
+        refs.grant(uid)
+        notice, state = ui.ref_ready(), "Выдан доступ"
+    else:
+        refs.revoke(uid)
+        notice, state = ui.access_revoked(), "Отозван доступ"
+    try:
+        await api.call(http, "sendMessage", chat_id=uid, text=notice,
+                       parse_mode="HTML")
+    except Exception:
+        pass
+    await api.call(http, "sendMessage", chat_id=chat_id,
+                   text=ui.admin_done_caption(f"{state}: <code>{uid}</code>"),
+                   parse_mode="HTML")
+
+
+# --------------------------------------------------------------------------
 # updates
 # --------------------------------------------------------------------------
 
@@ -408,6 +496,14 @@ async def handle_message(msg: dict) -> None:
         if chat_id != user_id:
             return
         await dump_sessions(chat_id)
+        return
+
+    if user_id in settings.admins and text.startswith("/admin"):
+        await show_admin(chat_id)
+        return
+
+    if chat_id in AWAIT_ADMIN:
+        await admin_input(chat_id, text)
         return
 
     # a forwarded channel post carries the channel id — second way to bind
@@ -668,6 +764,32 @@ async def handle_callback(cb: dict) -> None:
         await show_captcha(chat_id, user_id, message_id)
         return
 
+    if user_id in settings.admins and data.startswith(("admin:", "adm:")):
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        if data in ("admin:menu", "admin:stats"):
+            await edit(ui.admin_caption(admin_stats()), ui.ADMIN_BUTTONS)
+        elif data == "admin:monitors":
+            await show_admin_monitors(chat_id, message_id)
+        elif data in ("admin:grant", "admin:revoke", "admin:broadcast"):
+            action = data.split(":", 1)[1]
+            AWAIT_ADMIN[chat_id] = action
+            await api.call(http, "sendMessage", chat_id=chat_id,
+                           text=ui.admin_prompt_caption(action), parse_mode="HTML")
+        elif data.startswith("adm:del:"):
+            try:
+                index = int(data.rsplit(":", 1)[1])
+            except ValueError:
+                index = -1
+            if 0 <= index < len(watcher.items):
+                watcher.items.pop(index)
+                watcher._save()
+            await show_admin_monitors(chat_id, message_id)
+        elif data == "adm:delall":
+            watcher.items.clear()
+            watcher._save()
+            await edit(ui.admin_caption(admin_stats()), ui.ADMIN_BUTTONS)
+        return
+
     # the gate's own buttons must work before membership is confirmed
     if data == "gate:join":
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
@@ -728,6 +850,18 @@ async def handle_callback(cb: dict) -> None:
             await show_menu(chat_id, message_id)
         else:
             await show_ref(chat_id, user_id, message_id)
+        return
+
+    if data == "menu:profile":
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        username = str(cb["from"].get("username") or "")
+        channels = (
+            ("✅" if await permitted(user_id) else "❌") + " / " +
+            ("✅" if await member_of_log_channel(user_id) else "❌")
+        )
+        await edit(ui.profile_caption(user_id, username, refs.count(user_id),
+                                      refs.active(user_id), channels,
+                                      refs.link(user_id)), ui.PROFILE_BUTTONS)
         return
 
     if not refs.active(user_id):
