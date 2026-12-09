@@ -191,18 +191,27 @@ def channel_bound(title: str, cid: int) -> str:
     )
 
 
-def monitor_started(label: str) -> str:
+def _target_label(label: str, link: str = "") -> str:
+    """Nickname as text, or as a link to the exact message when one exists."""
+    text = escape(label)
+    if link:
+        return f'<a href="{escape(link, quote=True)}">{text}</a>'
+    return text
+
+
+def monitor_started(label: str, link: str = "") -> str:
     return sanitize(
         f"<blockquote>⛄️ <b>Цель под наблюдением</b></blockquote>\n\n"
-        f"<b>Объект:</b> {escape(label)}",
+        f"<b>Объект:</b> {_target_label(label, link)}",
         limit=1024,
     )
 
 
-def monitor_gone(label: str, initiator: int | None = None) -> str:
+def monitor_gone(label: str, initiator: int | None = None,
+                 link: str = "") -> str:
     body = (
         f"<blockquote>⛄️ <b>Цель удалена</b></blockquote>\n\n"
-        f"<b>Объект:</b> {escape(label)}\n"
+        f"<b>Объект:</b> {_target_label(label, link)}\n"
     )
     if initiator:
         body += f"<b>Инициатор:</b> <code>{initiator}</code>\n"

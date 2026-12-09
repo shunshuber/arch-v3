@@ -39,6 +39,28 @@ GONE_ERRORS = (
 )
 
 
+def message_link(target: str) -> str:
+    """Canonical t.me link for a message target, "" when it cannot be built.
+
+    Accepted: t.me/<name>/<id>, <name>/<id>, t.me/c/<internal>/<id> and
+    -100<internal>/<id>. The link is what turns the notice's nickname into a
+    clickable reference to the exact post.
+    """
+    parts = [part for part in normalise(target).split("/") if part]
+    if len(parts) < 2 or not parts[-1].isdigit():
+        return ""
+    msg_id = parts[-1]
+    chat_ref = "/".join(parts[:-1])
+    if chat_ref.startswith("c/") and chat_ref[2:].isdigit():
+        return f"https://t.me/c/{chat_ref[2:]}/{msg_id}"
+    if chat_ref == "c":
+        return ""      # t.me/c/<id> without a message id is not a message link
+    if chat_ref.lstrip("-").isdigit():
+        internal = chat_ref[4:] if chat_ref.startswith("-100") else chat_ref.lstrip("-")
+        return f"https://t.me/c/{internal}/{msg_id}"
+    return f"https://t.me/{chat_ref}/{msg_id}"
+
+
 class TargetMonitor:
     def __init__(
         self,
@@ -101,6 +123,7 @@ class TargetMonitor:
 
     async def watch(self, chat_id: int, target: str, kind: str) -> dict | None:
         kind = kind_for_target(kind, target)
+        link = message_link(target) if kind == "message" else ""
         async with self._session() as client:
             if client is None:
                 return None
@@ -132,6 +155,10 @@ class TargetMonitor:
 
         for existing in self.items:
             if existing["chat_id"] == chat_id and existing["target"] == target:
+                # entries written before the link existed get it on re-watch
+                if link and not existing.get("link"):
+                    existing["link"] = link
+                    self._save()
                 return existing
 
         entry = {
@@ -142,6 +169,8 @@ class TargetMonitor:
             "label": label,
             "hits": 0,
         }
+        if link:
+            entry["link"] = link
         self.items.append(entry)
         self._save()
         log.info("monitoring %s for chat %s", label, chat_id)

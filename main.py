@@ -73,7 +73,8 @@ async def notify_gone(entry: dict) -> None:
         initiator = None if target == owner else owner
         try:
             await api.call(http, "sendMessage", chat_id=target,
-                           text=ui.monitor_gone(entry["label"], initiator),
+                           text=ui.monitor_gone(entry["label"], initiator,
+                                                entry.get("link") or ""),
                            parse_mode="HTML")
         except Exception:
             log.exception("deletion notice failed for %s", entry["label"])
@@ -386,7 +387,9 @@ async def start_monitor(chat_id: int, target: str, kind: str) -> None:
         return
     try:
         await api.call(http, "sendMessage", chat_id=chat_id,
-                       text=ui.monitor_started(entry["label"]), parse_mode="HTML")
+                       text=ui.monitor_started(entry["label"],
+                                               entry.get("link") or ""),
+                       parse_mode="HTML")
     except Exception:
         log.exception("monitor notice failed for chat %s", chat_id)
 
