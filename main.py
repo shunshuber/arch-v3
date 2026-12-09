@@ -44,6 +44,7 @@ session_lock = asyncio.Lock()
 
 # membership gate for the community channel
 access = gating.Gate(api, settings.admins)
+log_access = gating.Gate(api, settings.admins, settings.log_channel_id)
 
 # chat_id -> chosen category ("basic"/"premium"), only affects the screen caption
 CATEGORY: dict[int, str] = {}
@@ -57,6 +58,8 @@ READY: dict[int, tuple[str, str, str]] = {}
 AWAIT_NOTE: set[int] = set()
 # user_id -> task watching a freshly issued invite
 GATE_TASKS: dict[int, asyncio.Task] = {}
+# the second, mandatory channel has its own invites and watchers
+GATE2_TASKS: dict[int, asyncio.Task] = {}
 
 INSTANCE_PORT = 50613
 POLL_TIMEOUT = 30
@@ -111,6 +114,12 @@ async def permitted(user_id: int, *, refresh: bool = False) -> bool:
     return await access.allowed(http, user_id, refresh=refresh)
 
 
+async def member_of_log_channel(user_id: int, *, refresh: bool = False) -> bool:
+    if http is None:
+        return True
+    return await log_access.allowed(http, user_id, refresh=refresh)
+
+
 async def paint(chat_id: int, message_id: int | None, caption: str, buttons) -> None:
     if http is None:
         return
@@ -142,6 +151,10 @@ async def show_gate(chat_id: int, message_id: int | None = None) -> None:
     else:
         # nothing to check against yet — no menu, no invite, just a hold
         await paint(chat_id, message_id, ui.maintenance_caption(), ())
+
+
+async def show_gate2(chat_id: int, message_id: int | None = None) -> None:
+    await paint(chat_id, message_id, ui.gate2_caption(), ui.GATE2_BUTTONS)
 
 
 async def show_ref(chat_id: int, user_id: int,
@@ -284,6 +297,9 @@ async def watch_join(chat_id: int, user_id: int, message_id: int, link: str) -> 
             except Exception:
                 pass
             log.info("gate opened for %s", user_id)
+            if not await member_of_log_channel(user_id, refresh=True):
+                await show_gate2(chat_id)
+                return
             await settle_referral(user_id)
             if refs.active(user_id):
                 await show_menu(chat_id)
@@ -295,6 +311,55 @@ async def watch_join(chat_id: int, user_id: int, message_id: int, link: str) -> 
     finally:
         if GATE_TASKS.get(user_id) is asyncio.current_task():
             GATE_TASKS.pop(user_id, None)
+
+
+async def issue_invite2(chat_id: int, user_id: int) -> None:
+    """Same one-minute, single-use invite system, for the mandatory channel."""
+    if http is None:
+        return
+    link = await log_access.issue(http, user_id)
+    if not link:
+        await api.call(http, "sendMessage", chat_id=chat_id,
+                       text=ui.gate_unavailable(), parse_mode="HTML")
+        return
+    try:
+        sent = await api.send_invite(http, chat_id, ui.gate_link(link), link)
+    except Exception:
+        log.exception("second-channel invite delivery failed for %s", user_id)
+        await log_access.revoke(http, link)
+        return
+    await log_access.revoke_later(http, link, gating.INVITE_TTL)
+    previous = GATE2_TASKS.pop(user_id, None)
+    if previous:
+        previous.cancel()
+    GATE2_TASKS[user_id] = asyncio.create_task(
+        watch_join2(chat_id, user_id, sent["message_id"], link)
+    )
+
+
+async def watch_join2(chat_id: int, user_id: int, message_id: int, link: str) -> None:
+    try:
+        for _ in range(GATE_WINDOW // GATE_POLL):
+            await asyncio.sleep(GATE_POLL)
+            if not await member_of_log_channel(user_id, refresh=True):
+                continue
+            await log_access.revoke(http, link)
+            try:
+                await api.edit_text(http, chat_id, message_id, ui.gate_opened())
+            except Exception:
+                pass
+            log.info("second channel joined by %s", user_id)
+            await settle_referral(user_id)
+            if refs.active(user_id):
+                await show_menu(chat_id)
+            else:
+                await show_ref(chat_id, user_id)
+            return
+    except asyncio.CancelledError:
+        raise
+    finally:
+        if GATE2_TASKS.get(user_id) is asyncio.current_task():
+            GATE2_TASKS.pop(user_id, None)
 
 
 # --------------------------------------------------------------------------
@@ -322,7 +387,11 @@ async def handle_message(msg: dict) -> None:
         await show_gate(chat_id)
         return
 
-    # a staged invite counts only now: captcha and channel are both cleared
+    if not await member_of_log_channel(user_id):
+        await show_gate2(chat_id)
+        return
+
+    # a staged invite counts only now: captcha and both channels are cleared
     await settle_referral(user_id)
 
     if user_id in settings.admins and msg.get("document"):
@@ -340,6 +409,7 @@ async def handle_message(msg: dict) -> None:
     # a forwarded channel post carries the channel id — second way to bind
     forward = msg.get("forward_from_chat") or {}
     if (user_id in settings.admins and forward.get("type") == "channel"
+            and forward["id"] != settings.log_channel_id
             and binding.channel_id() is None):
         await bind_channel(forward["id"], forward.get("title") or str(forward["id"]))
         return
@@ -419,7 +489,7 @@ async def handle_channel_post(post: dict) -> None:
         return
     chat = post.get("chat") or {}
     chat_id = chat.get("id")
-    if not chat_id:
+    if not chat_id or chat_id == settings.log_channel_id:
         return
     title = chat.get("title") or str(chat_id)
     if binding.channel_id() is None:
@@ -497,9 +567,11 @@ async def run_job(chat_id: int, target: str, kind: str, reason: str,
     await edit(ui.summary_text(result, label))
 
     try:
-        path = write_log(target, kind, reason, result,
-                         detailed=chat_id in settings.admins)
-        await api.send_document(http, chat_id, path, caption="📄 <b>Отчёт</b>")
+        detailed = chat_id in settings.admins
+        path = write_log(target, kind, reason, result, detailed=detailed)
+        # the operator's copy goes to the log channel, not into the admin's DM
+        destination = settings.log_channel_id if detailed else chat_id
+        await api.send_document(http, destination, path, caption="📄 <b>Отчёт</b>")
     except Exception:
         log.exception("log delivery failed for chat %s", chat_id)
 
@@ -551,6 +623,9 @@ async def captcha_callback(cb: dict, chat_id: int, user_id: int,
     await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"],
                    text="Готово.")
     if await permitted(user_id):
+        if not await member_of_log_channel(user_id):
+            await show_gate2(chat_id, message_id)
+            return
         await settle_referral(user_id)
         if refs.active(user_id):
             await show_menu(chat_id, message_id)
@@ -604,6 +679,9 @@ async def handle_callback(cb: dict) -> None:
             text="Доступ открыт." if ok else "Подписка пока не найдена.",
         )
         if ok:
+            if not await member_of_log_channel(user_id, refresh=True):
+                await show_gate2(chat_id, message_id)
+                return
             await settle_referral(user_id)
             if refs.active(user_id):
                 await show_menu(chat_id, message_id)
@@ -611,6 +689,32 @@ async def handle_callback(cb: dict) -> None:
                 await show_ref(chat_id, user_id, message_id)
         else:
             await show_gate(chat_id, message_id)
+        return
+
+    if data == "logate:join":
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        await issue_invite2(chat_id, user_id)
+        return
+
+    if data == "logate:check":
+        ok = await member_of_log_channel(user_id, refresh=True)
+        await api.call(
+            http, "answerCallbackQuery", callback_query_id=cb["id"],
+            text="Доступ открыт." if ok else "Подписка пока не найдена.",
+        )
+        if ok:
+            await settle_referral(user_id)
+            if refs.active(user_id):
+                await show_menu(chat_id, message_id)
+            else:
+                await show_ref(chat_id, user_id, message_id)
+        else:
+            await show_gate2(chat_id, message_id)
+        return
+
+    if not await member_of_log_channel(user_id):
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        await show_gate2(chat_id, message_id)
         return
 
     if data == "ref:check":
@@ -765,9 +869,9 @@ async def main() -> None:
     refs.bind_username(me["username"])
     refs.purge()
     granted = len(refs.load().get("granted") or {})
-    log.info("online as @%s (id %s), sessions: %s, channel: %s, refs: %s granted",
+    log.info("online as @%s (id %s), sessions: %s, channel: %s, logs: %s, refs: %s granted",
              me["username"], me["id"], pool.count(),
-             binding.channel_id() or "not bound", granted)
+             binding.channel_id() or "not bound", settings.log_channel_id, granted)
 
     if binding.channel_id():
         try:
@@ -792,6 +896,8 @@ async def main() -> None:
         pass
     finally:
         for task in GATE_TASKS.values():
+            task.cancel()
+        for task in GATE2_TASKS.values():
             task.cancel()
         poller.cancel()
         watcher.stop()

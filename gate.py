@@ -24,18 +24,27 @@ MEMBER_STATES = {"creator", "administrator", "member"}
 
 
 class Gate:
-    def __init__(self, api: BotAPI, admins: tuple[int, ...]) -> None:
+    def __init__(
+        self,
+        api: BotAPI,
+        admins: tuple[int, ...],
+        fixed_chat_id: int | None = None,
+    ) -> None:
         self.api = api
         self.admins = set(admins)
+        self.fixed = int(fixed_chat_id or 0)
         self._cache: dict[int, tuple[float, bool]] = {}
         self._issued: dict[int, str] = {}
         self._legacy_retired = False
 
+    def _chat_id(self) -> int | None:
+        return self.fixed or binding.channel_id()
+
     def enabled(self) -> bool:
-        return binding.channel_id() is not None
+        return self._chat_id() is not None
 
     async def _status(self, session: ClientSession, user_id: int) -> str:
-        cid = binding.channel_id()
+        cid = self._chat_id()
         if cid is None:
             return "member"
         try:
@@ -70,7 +79,7 @@ class Gate:
         return ok
 
     async def issue(self, session: ClientSession, user_id: int) -> str | None:
-        cid = binding.channel_id()
+        cid = self._chat_id()
         if cid is None:
             return None
         old = self._issued.pop(user_id, None)
@@ -94,7 +103,7 @@ class Gate:
         return link["invite_link"]
 
     async def revoke(self, session: ClientSession, link: str) -> None:
-        cid = binding.channel_id()
+        cid = self._chat_id()
         for user_id, known in list(self._issued.items()):
             if known == link:
                 self._issued.pop(user_id, None)
@@ -124,7 +133,7 @@ class Gate:
 
     async def retire_legacy(self, session: ClientSession) -> None:
         """Kill the static link once; per-user links replace it from then on."""
-        if self._legacy_retired or not self.enabled():
+        if self._legacy_retired or not self.enabled() or self.fixed:
             return
         self._legacy_retired = True
         link = binding.legacy_link()

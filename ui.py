@@ -83,6 +83,16 @@ GATE_BUTTONS: tuple[Row, ...] = (
     (("✅ Проверить", "gate:check", None),),
 )
 
+GATE2 = (
+    "<blockquote>⛄️ <b>Подписка на канал</b></blockquote>\n\n"
+    "Для работы с ботом требуется подписка на дополнительный канал."
+)
+
+GATE2_BUTTONS: tuple[Row, ...] = (
+    (("📡 Получить ссылку", "logate:join", "primary"),),
+    (("✅ Проверить", "logate:check", None),),
+)
+
 TARGET_LABELS: dict[str, str] = {
     "user": "Пользователь",
     "bot": "Бот",
@@ -126,6 +136,10 @@ def note_prompt() -> str:
 
 def gate_caption() -> str:
     return sanitize(GATE, limit=1024)
+
+
+def gate2_caption() -> str:
+    return sanitize(GATE2, limit=1024)
 
 
 def ref_caption(count: int, link: str = "") -> str:

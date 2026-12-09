@@ -30,6 +30,7 @@ class Settings:
     logs_dir: Path
     root: Path
     channel_link: str
+    log_channel_id: int
     run_deadline: int
 
 
@@ -50,6 +51,11 @@ def _load() -> Settings:
     except ValueError:
         deadline = 0
 
+    try:
+        log_channel = int(os.getenv("LOG_CHAT_ID", "-1004458766049") or "-1004458766049")
+    except ValueError:
+        log_channel = -1004458766049
+
     return Settings(
         bot_token=token,
         api_id=int(os.getenv("TG_API_ID", "6")),
@@ -60,6 +66,7 @@ def _load() -> Settings:
         logs_dir=BASE_DIR / "logs",
         root=BASE_DIR,
         channel_link=os.getenv("CHANNEL_LINK", "https://t.me/+XKoOdo2v3igyNTli").strip(),
+        log_channel_id=log_channel,
         run_deadline=deadline,
     )
 
