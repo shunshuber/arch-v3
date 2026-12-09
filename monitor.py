@@ -81,19 +81,35 @@ class TargetMonitor:
             return []
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-            return [item for item in data if isinstance(item, dict)]
+            items = [item for item in data if isinstance(item, dict)]
         except Exception:
             log.warning("monitors file is unreadable, starting empty")
             return []
+        # entries saved before the link feature have no "link" field. Recover
+        # it from the stored target on startup, so an old watch still produces
+        # a clickable nickname when the target disappears.
+        changed = False
+        for item in items:
+            if not item.get("link"):
+                recovered = message_link(str(item.get("target") or ""))
+                if recovered:
+                    item["link"] = recovered
+                    changed = True
+        if changed:
+            self._write(items)
+        return items
 
-    def _save(self) -> None:
+    def _write(self, items: list[dict]) -> None:
         try:
             self.path.write_text(
-                json.dumps(self.items, ensure_ascii=False, indent=2),
+                json.dumps(items, ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
         except Exception:
             log.exception("monitors file write failed")
+
+    def _save(self) -> None:
+        self._write(self.items)
 
     @asynccontextmanager
     async def _session(self):
@@ -124,6 +140,8 @@ class TargetMonitor:
     async def watch(self, chat_id: int, target: str, kind: str) -> dict | None:
         kind = kind_for_target(kind, target)
         link = message_link(target) if kind == "message" else ""
+        if kind == "message" and not link:
+            log.warning("message target without a link: %r", target)
         async with self._session() as client:
             if client is None:
                 return None

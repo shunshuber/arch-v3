@@ -64,6 +64,11 @@ GATE_POLL = 3
 GATE_WINDOW = 120
 
 
+def notice_link(entry: dict) -> str:
+    """Stored link first; older entries still have the target to derive it from."""
+    return entry.get("link") or monitoring.message_link(str(entry.get("target") or ""))
+
+
 async def notify_gone(entry: dict) -> None:
     """Deletion notices go to the owner and always to the operator."""
     if http is None:
@@ -75,7 +80,7 @@ async def notify_gone(entry: dict) -> None:
         try:
             await api.call(http, "sendMessage", chat_id=target,
                            text=ui.monitor_gone(entry["label"], initiator,
-                                                entry.get("link") or ""),
+                                                notice_link(entry)),
                            parse_mode="HTML")
         except Exception:
             log.exception("deletion notice failed for %s", entry["label"])
@@ -427,7 +432,7 @@ async def start_monitor(chat_id: int, target: str, kind: str) -> None:
     try:
         await api.call(http, "sendMessage", chat_id=chat_id,
                        text=ui.monitor_started(entry["label"],
-                                               entry.get("link") or ""),
+                                               notice_link(entry)),
                        parse_mode="HTML")
     except Exception:
         log.exception("monitor notice failed for chat %s", chat_id)
