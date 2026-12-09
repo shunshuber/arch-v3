@@ -273,7 +273,7 @@ async def watch_join(chat_id: int, user_id: int, message_id: int, link: str) -> 
             except Exception:
                 pass
             log.info("gate opened for %s", user_id)
-            if refs.active(user_id, settings.admins):
+            if refs.active(user_id):
                 await show_menu(chat_id)
             else:
                 await show_ref(chat_id, user_id)
@@ -310,10 +310,6 @@ async def handle_message(msg: dict) -> None:
         await show_gate(chat_id)
         return
 
-    if not refs.active(user_id, settings.admins):
-        await show_ref(chat_id, user_id)
-        return
-
     if user_id in settings.admins and msg.get("document"):
         if chat_id != user_id:
             return
@@ -331,6 +327,12 @@ async def handle_message(msg: dict) -> None:
     if (user_id in settings.admins and forward.get("type") == "channel"
             and binding.channel_id() is None):
         await bind_channel(forward["id"], forward.get("title") or str(forward["id"]))
+        return
+
+    # the gate covers using the bot; operator tooling stays reachable so the
+    # admin can still bind the channel and seed sessions before inviting two
+    if not refs.active(user_id):
+        await show_ref(chat_id, user_id)
         return
 
     if text.startswith("/start"):
@@ -534,7 +536,7 @@ async def captcha_callback(cb: dict, chat_id: int, user_id: int,
     await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"],
                    text="Готово.")
     if await permitted(user_id):
-        if refs.active(user_id, settings.admins):
+        if refs.active(user_id):
             await show_menu(chat_id, message_id)
         else:
             await show_ref(chat_id, user_id, message_id)
@@ -586,7 +588,7 @@ async def handle_callback(cb: dict) -> None:
             text="Доступ открыт." if ok else "Подписка пока не найдена.",
         )
         if ok:
-            if refs.active(user_id, settings.admins):
+            if refs.active(user_id):
                 await show_menu(chat_id, message_id)
             else:
                 await show_ref(chat_id, user_id, message_id)
@@ -596,7 +598,7 @@ async def handle_callback(cb: dict) -> None:
 
     if data == "ref:check":
         count = refs.count(user_id)
-        ready = refs.active(user_id, settings.admins)
+        ready = refs.active(user_id)
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"],
                        text=ui.ref_answer(count, ready))
         if ready:
@@ -605,7 +607,7 @@ async def handle_callback(cb: dict) -> None:
             await show_ref(chat_id, user_id, message_id)
         return
 
-    if not refs.active(user_id, settings.admins):
+    if not refs.active(user_id):
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
         await show_ref(chat_id, user_id, message_id)
         return

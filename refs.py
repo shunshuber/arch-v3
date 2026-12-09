@@ -88,9 +88,8 @@ def granted(user_id: int) -> bool:
     return str(user_id) in (load().get("granted") or {})
 
 
-def active(user_id: int, admins=()) -> bool:
-    return (user_id in admins or granted(user_id)
-            or count(user_id) >= NEEDED)
+def active(user_id: int) -> bool:
+    return granted(user_id) or count(user_id) >= NEEDED
 
 
 def invite(referrer: int, invitee: int) -> tuple[int, bool] | None:
