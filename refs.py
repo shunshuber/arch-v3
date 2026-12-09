@@ -92,6 +92,48 @@ def active(user_id: int) -> bool:
     return granted(user_id) or count(user_id) >= NEEDED
 
 
+def _invited_any(data: dict) -> set[str]:
+    taken: set[str] = set()
+    for guests in (data.get("invited") or {}).values():
+        taken |= {str(item) for item in guests or []}
+    return taken
+
+
+def stage(referrer: int, invitee: int) -> None:
+    """Remember who invited whom, but do not count it yet.
+
+    A guest only becomes a real invite after passing the captcha and joining
+    the channel. The pending pair lives in the same file, so an invitation
+    opened in one Actions run can be settled in the next one.
+    """
+    if not referrer or not invitee or referrer == invitee:
+        return
+    data = load()
+    guest = str(invitee)
+    if (guest in {str(item) for item in (data.get("used") or [])}
+            or guest in _invited_any(data) or granted(invitee)):
+        return
+    data.setdefault("pending", {})[guest] = str(referrer)
+    _save(data)
+    log.info("referral staged: %s -> %s", referrer, invitee)
+
+
+def claim(invitee: int) -> tuple[int, int, bool] | None:
+    """Count a staged invite once the guest cleared captcha and the channel."""
+    data = load()
+    pending = data.get("pending") or {}
+    ref = pending.pop(str(invitee), None)
+    if not ref or not str(ref).isdigit():
+        return None
+    data["pending"] = pending
+    _save(data)
+    result = invite(int(ref), invitee)
+    if result is None:
+        return None
+    count, fresh = result
+    return int(ref), count, fresh
+
+
 def invite(referrer: int, invitee: int) -> tuple[int, bool] | None:
     """Credit one invite. None when it is a duplicate or a self-invite."""
     if not referrer or not invitee or referrer == invitee:

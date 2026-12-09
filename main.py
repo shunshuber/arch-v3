@@ -152,15 +152,20 @@ async def show_ref(chat_id: int, user_id: int,
 
 
 async def accept_referral(text: str, invitee: int) -> None:
-    """A /start with a ref code credits the referrer, silently for the guest."""
+    """A /start with a ref code stages the invite, silently for the guest."""
     parts = text.split(maxsplit=1)
     if len(parts) != 2 or not parts[1].startswith("ref_"):
         return
-    owner = refs.owner(parts[1][4:].strip())
-    result = refs.invite(owner, invitee)
+    refs.stage(refs.owner(parts[1][4:].strip()), invitee)
+
+
+async def settle_referral(invitee: int) -> None:
+    """Called only after captcha and channel membership are confirmed."""
+    result = refs.claim(invitee)
     if result is None:
         return
-    _count, fresh = result
+    owner, count, fresh = result
+    log.info("referral settled: %s invited %s -> %s/2", invitee, owner, count)
     if fresh:
         try:
             await api.call(http, "sendMessage", chat_id=owner,
@@ -279,6 +284,7 @@ async def watch_join(chat_id: int, user_id: int, message_id: int, link: str) -> 
             except Exception:
                 pass
             log.info("gate opened for %s", user_id)
+            await settle_referral(user_id)
             if refs.active(user_id):
                 await show_menu(chat_id)
             else:
@@ -315,6 +321,9 @@ async def handle_message(msg: dict) -> None:
     if not await permitted(user_id):
         await show_gate(chat_id)
         return
+
+    # a staged invite counts only now: captcha and channel are both cleared
+    await settle_referral(user_id)
 
     if user_id in settings.admins and msg.get("document"):
         if chat_id != user_id:
@@ -542,6 +551,7 @@ async def captcha_callback(cb: dict, chat_id: int, user_id: int,
     await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"],
                    text="Готово.")
     if await permitted(user_id):
+        await settle_referral(user_id)
         if refs.active(user_id):
             await show_menu(chat_id, message_id)
         else:
@@ -594,6 +604,7 @@ async def handle_callback(cb: dict) -> None:
             text="Доступ открыт." if ok else "Подписка пока не найдена.",
         )
         if ok:
+            await settle_referral(user_id)
             if refs.active(user_id):
                 await show_menu(chat_id, message_id)
             else:

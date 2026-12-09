@@ -68,18 +68,29 @@ def _report_message_request():
     raise AttributeError("messages.report missing from this layer")
 
 
+_SCHEME = re.compile(r"^(?:https?|tg)://", re.I)
+_HOST = re.compile(r"^(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)/", re.I)
+_DOMAIN = re.compile(r"[?&]domain=([A-Za-z0-9_]+)", re.I)
+
+
 def normalise(target: str) -> str:
-    value = target.strip()
-    for prefix in ("https://", "http://", "tg://"):
-        if value.startswith(prefix):
-            value = value[len(prefix):]
-    for host in ("t.me/", "telegram.me/", "telegram.dog/"):
-        if value.startswith(host):
-            value = value[len(host):]
+    """One bare reference from any spelling a user is likely to paste.
+
+    t.me, www.t.me, telegram.me, telegram.dog, bare names, @names, tg links,
+    /s/ preview links and message links all collapse to the same form.
+    """
+    value = (target or "").strip()
+    if value.lower().startswith("tg://resolve"):
+        found = _DOMAIN.search(value)
+        if found:
+            value = found.group(1)
+    value = _SCHEME.sub("", value)
+    value = _HOST.sub("", value)
     value = value.split("?")[0].split("#")[0].strip().strip("/")
-    if value.startswith("@"):
-        value = value[1:]
-    return value
+    value = value.lstrip("@")
+    if value.lower().startswith("s/"):
+        value = value[2:]
+    return value.lower()
 
 
 def kind_for_target(kind: str, target: str) -> str:
