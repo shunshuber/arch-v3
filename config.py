@@ -33,6 +33,7 @@ class Settings:
     log_channel_id: int
     run_deadline: int
     cloudtips_layout: str
+    cashier_token: str
 
 
 def _load() -> Settings:
@@ -70,6 +71,7 @@ def _load() -> Settings:
         log_channel_id=log_channel,
         run_deadline=deadline,
         cloudtips_layout=os.getenv("CLOUDTIPS_LAYOUT", "a5139821").strip(),
+        cashier_token=os.getenv("CASHIER_TOKEN", "").strip(),
     )
 
 

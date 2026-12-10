@@ -23,6 +23,7 @@ from aiohttp import ClientSession, ClientTimeout
 import billing
 import binding
 import captcha
+import cashier
 import gate as gating
 import guard
 import monitor as monitoring
@@ -37,6 +38,7 @@ from lexicon import sanitize, scan
 log = logging.getLogger("arch")
 
 api = BotAPI(settings.bot_token)
+till: cashier.Till | None = None
 http: ClientSession | None = None
 _lock: socket.socket | None = None
 
@@ -251,7 +253,9 @@ async def start_payment(chat_id: int, user_id: int, method: str, key: str) -> st
         return "no_plan"
     log.info("payment: uid=%s method=%s plan=%s", user_id, method, key)
     if method == "xtr":
-        url = await billing.stars_link(api, http, user_id, key)
+        if till is None:
+            return "stars_down"
+        url = await till.invoice_url(user_id, key)
         if not url:
             return "stars_down"
         await api.send_prompt(http, chat_id,
@@ -1211,8 +1215,7 @@ async def poll_loop() -> None:
         try:
             params: dict = {
                 "timeout": POLL_TIMEOUT,
-                "allowed_updates": ["message", "callback_query", "channel_post",
-                                    "pre_checkout_query"],
+                "allowed_updates": ["message", "callback_query", "channel_post"],
             }
             if offset is not None:
                 params["offset"] = offset
@@ -1233,9 +1236,6 @@ async def poll_loop() -> None:
                     await handle_callback(update["callback_query"])
                 elif "channel_post" in update:
                     await handle_channel_post(update["channel_post"])
-                elif "pre_checkout_query" in update:
-                    # the shop bot's own Stars invoices are approved here
-                    await billing.pre_checkout(api, http, update["pre_checkout_query"])
             except Exception:
                 log.exception("update %s failed", update.get("update_id"))
 
@@ -1247,7 +1247,7 @@ async def _shutdown_after(stop: asyncio.Event, seconds: int) -> None:
 
 
 async def main() -> None:
-    global http
+    global http, till
 
     logging.basicConfig(
         level=logging.INFO,
@@ -1276,8 +1276,15 @@ async def main() -> None:
         except Exception:
             log.exception("legacy invite cleanup failed")
 
-    # stars are invoiced by this bot itself: the payment lands on its balance
-    # and comes back as successful_payment, so no second bot has to poll here
+    # Stars are billed by the second bot, so the balance lands on its account;
+    # it also answers the pre-checkout queries. This process only settles.
+    till = cashier.Till(settings.cashier_token, api)
+    await till.start(http)
+    till_pre = asyncio.create_task(till.poller())
+    till_grant = asyncio.create_task(till.grant_loop())
+
+    # stars are invoiced by the till; its pre-checkout answers arrive there,
+    # so nothing here has to poll the second token beyond the shared session
     poller = asyncio.create_task(poll_loop())
     billing_task = asyncio.create_task(billing.cloudtips_loop(api, http))
     watch_task = asyncio.create_task(watcher.loop())
@@ -1301,6 +1308,8 @@ async def main() -> None:
             task.cancel()
         poller.cancel()
         billing_task.cancel()
+        till_pre.cancel()
+        till_grant.cancel()
         watcher.stop()
         watch_task.cancel()
         watcher._save()

@@ -84,6 +84,7 @@ jobs:
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
           ADMIN_IDS: ${{ secrets.ADMIN_IDS }}
+          CASHIER_TOKEN: ${{ secrets.CASHIER_TOKEN }}
           RUN_DEADLINE: "20700"
         run: python main.py
 
@@ -108,6 +109,8 @@ jobs:
           cp subs.json state/ 2>/dev/null || true
           cp payments.jsonl state/ 2>/dev/null || true
           cp ct_pending.json state/ 2>/dev/null || true
+          cp stars_pending.json state/ 2>/dev/null || true
+          cp stars_used.json state/ 2>/dev/null || true
           cp allowlist.json state/ 2>/dev/null || true
           cp users.json state/ 2>/dev/null || true
           tar -czf state.tar.gz -C state .

@@ -1,10 +1,10 @@
 """Payments: Telegram Stars and RU cards/SBP through Cloudtips.
 
-Stars are invoiced by the shop bot itself — the balance that receives them is
-the issuer's, and the payment returns as successful_payment with the buyer in
-the payload. Cards go through Cloudtips: the API returns a universal SBP link,
-and the invoice is confirmed by polling its status or by the kopeck tail in the
-sum the payer sent.
+Stars are invoiced by the separate till bot (see cashier.py) so the balance lands
+where the operator wants it; that bot also answers its own pre-checkout queries,
+and the shop only reads the transaction ledger to activate plans. Cards go
+through Cloudtips: the API returns a universal SBP link, and the invoice is
+confirmed by polling its status or by the kopeck tail in the sum the payer sent.
 """
 from __future__ import annotations
 
@@ -87,46 +87,6 @@ async def _say(http: aiohttp.ClientSession, api, chat_id: int, text: str) -> Non
 # --------------------------------------------------------------------------
 # Telegram Stars
 # --------------------------------------------------------------------------
-
-async def pre_checkout(api, http: aiohttp.ClientSession, query: dict) -> None:
-    """Approve within Telegram's ten-second window; the amount is fixed already."""
-    try:
-        await api.call(http, "answerPreCheckoutQuery",
-                       pre_checkout_query_id=query["id"], ok=True)
-    except Exception as exc:
-        log.warning("pre_checkout answer failed: %s", exc)
-
-
-async def stars_link(api, http: aiohttp.ClientSession, user_id: int,
-                     key: str) -> str:
-    """Invoice link issued by the shop bot itself.
-
-    Invoices for stars are created by the bot whose balance should receive
-    them, and the payload carries the buyer: the settlement path is the same
-    successful_payment this bot already parses.
-    """
-    pl = subs.plan(key)
-    if pl is None:
-        return ""
-    try:
-        result = await api.call(
-            http, "createInvoiceLink",
-            title=f"ARCH V3 — {pl['label']}"[:32],
-            description=f"Доступ к ARCH V3: {pl['label']}.",
-            payload=f"sub:{key}:{user_id}",
-            provider_token="",
-            currency="XTR",
-            prices=[{"label": pl["label"][:32], "amount": subs.stars_price(key)}],
-        )
-    except Exception as exc:
-        log.error("stars link failed for %s/%s: %s", user_id, key, exc)
-        return ""
-    url = result if isinstance(result, str) else ""
-    if url:
-        log.info("stars link: uid=%s plan=%s price=%s", user_id, key,
-                 subs.stars_price(key))
-    return url
-
 
 async def stars_paid(api, http: aiohttp.ClientSession, msg: dict,
                      payment: dict) -> None:
