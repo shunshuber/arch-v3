@@ -257,9 +257,9 @@ def monitor_started(label: str, link: str = "") -> str:
 
 
 def monitor_gone(label: str, initiator: int | None = None,
-                 link: str = "") -> str:
+                 link: str = "", title: str = "Цель удалена") -> str:
     body = (
-        f"<blockquote>⛄️ <b>Цель удалена</b></blockquote>\n\n"
+        f"<blockquote>⛄️ <b>{escape(title)}</b></blockquote>\n\n"
         f"<b>Объект:</b> {_target_label(label, link)}\n"
     )
     if initiator:

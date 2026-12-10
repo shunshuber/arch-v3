@@ -84,12 +84,13 @@ async def notify_gone(entry: dict) -> None:
     # keeps an admin who also requested the watch from getting a duplicate
     targets = ({settings.log_channel_id} | set(settings.admins)
                | set(subscribers))
+    title = monitoring.gone_title(entry)
     for target in targets:
         initiator = None if target in subscribers else (owner or None)
         try:
             await api.call(http, "sendMessage", chat_id=target,
                            text=ui.monitor_gone(entry["label"], initiator,
-                                                notice_link(entry)),
+                                                notice_link(entry), title),
                            parse_mode="HTML")
         except Exception:
             log.exception("deletion notice failed for %s", entry["label"])

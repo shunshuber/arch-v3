@@ -6,6 +6,13 @@ lock as reporting, so a session file is never opened by two clients at once.
 Two consecutive "gone" answers are required before the notice goes out —
 a single failed lookup (flood, network, cache miss) must not raise a false
 alarm.
+
+A missing *message* is checked as a message, never as its author's account:
+a deleted account does not delete the posts it left behind, and an account
+that one session cannot resolve is not a deleted account. Anything that looks
+like a permissions problem (banned from the chat, peer not cached) is read as
+"cannot see", not "does not exist". The final answer before a notice is
+confirmed by a second account from the pool.
 """
 from __future__ import annotations
 
@@ -30,6 +37,11 @@ from report import SessionPool, kind_for_target, normalise
 log = logging.getLogger("monitor")
 
 CHECK_INTERVAL = 300
+# watches dropped by the old "deleted" check, which read a deleted author
+# account or a session ban as a deleted target. Re-registered once on boot.
+RESTORE: tuple[tuple[int, str, str], ...] = (
+    (8474162438, "https://t.me/sex_mbr_msk/133699795", "message"),
+)
 GONE_ERRORS = (
     UsernameNotOccupied,
     UsernameInvalid,
@@ -37,6 +49,8 @@ GONE_ERRORS = (
     ChannelInvalid,
     ChannelPrivate,
 )
+# errors that mean this account cannot reach the peer, not that it is deleted
+ACCESS_ERRORS = (PeerIdInvalid, ChannelInvalid, ChannelPrivate)
 
 
 def message_link(target: str) -> str:
@@ -61,6 +75,30 @@ def message_link(target: str) -> str:
     return f"https://t.me/{chat_ref}/{msg_id}"
 
 
+def message_of(entry: dict) -> tuple[str, int] | None:
+    """Coordinates of the watched post: stored ones, else parsed from target."""
+    stored = entry.get("msg")
+    if isinstance(stored, dict):
+        chat = str(stored.get("chat") or "")
+        try:
+            msg_id = int(stored.get("id"))
+        except (TypeError, ValueError):
+            msg_id = 0
+        if chat and msg_id > 0:
+            return chat, msg_id
+    chat, _, tail = normalise(str(entry.get("target") or "")).partition("/")
+    if chat and tail.isdigit():
+        return chat, int(tail)
+    return None
+
+
+def gone_title(entry: dict) -> str:
+    """What exactly is gone — a post, an account or a channel."""
+    if message_of(entry) is not None:
+        return "Сообщение удалено"
+    return "Аккаунт удалён" if entry.get("kind") == "user" else "Канал удалён"
+
+
 class TargetMonitor:
     def __init__(
         self,
@@ -75,6 +113,9 @@ class TargetMonitor:
         self.lock = lock
         self.items: list[dict] = self._load()
         self._stop = asyncio.Event()
+        # rotates the account used for checks, so one session that cannot reach
+        # a chat does not make every sweep lie the same way
+        self._turn = 0
 
     def _load(self) -> list[dict]:
         if not self.path.exists():
@@ -116,6 +157,9 @@ class TargetMonitor:
             if item.get("link") and not existing.get("link"):
                 existing["link"] = item["link"]
                 changed = True
+            if item.get("msg") and not existing.get("msg"):
+                existing["msg"] = item["msg"]
+                changed = True
             existing["hits"] = max(int(existing.get("hits") or 0),
                                    int(item.get("hits") or 0))
             changed = True
@@ -138,12 +182,13 @@ class TargetMonitor:
         self._write(self.items)
 
     @asynccontextmanager
-    async def _session(self):
+    async def _session(self, offset: int = 0):
         names = self.pool.names()
         if not names:
             yield None
             return
-        client: Client = self.pool.client(names[0])
+        name = names[(self._turn + offset) % len(names)]
+        client: Client = self.pool.client(name)
         await client.start()
         try:
             yield client
@@ -168,6 +213,8 @@ class TargetMonitor:
         link = message_link(target) if kind == "message" else ""
         if kind == "message" and not link:
             log.warning("message target without a link: %r", target)
+        msg_ref: dict | None = None
+        message = None
         async with self._session() as client:
             if client is None:
                 return None
@@ -180,6 +227,8 @@ class TargetMonitor:
                 owner, owner_kind = self._owner_of(message) if message else (None, None)
                 if owner is None:
                     return None
+                # the reported object is the post, not the account that wrote it
+                msg_ref = {"chat": chat_ref, "id": int(msg_id)}
             elif kind in ("channel", "group"):
                 owner, owner_kind = await client.get_chat(normalise(target)), "channel"
             else:
@@ -195,6 +244,11 @@ class TargetMonitor:
                 or str(owner.id)
             )
         )
+        if msg_ref:
+            # a post inside a group belongs to both: name the author and the chat
+            title = getattr(getattr(message, "chat", None), "title", None)
+            if title and title != label:
+                label = f"{label} · {title}"
         ref = username or owner.id
 
         key = normalise(target)
@@ -206,6 +260,8 @@ class TargetMonitor:
                     subscribers.append(chat_id)
                 if link and not existing.get("link"):
                     existing["link"] = link
+                if msg_ref and not existing.get("msg"):
+                    existing["msg"] = msg_ref
                 self._save()
                 log.info("monitoring %s: subscriber %s added", label, chat_id)
                 return existing
@@ -221,23 +277,63 @@ class TargetMonitor:
         }
         if link:
             entry["link"] = link
+        if msg_ref:
+            entry["msg"] = msg_ref
         self.items.append(entry)
         self._save()
         log.info("monitoring %s for chat %s", label, chat_id)
         return entry
 
-    async def _gone(self, client: Client, entry: dict) -> bool:
+    @staticmethod
+    def _message_of(entry: dict) -> tuple[str, int] | None:
+        """Coordinates of the watched post: stored ones, else parsed from target."""
+        return message_of(entry)
+
+    async def _message_gone(self, client: Client, entry: dict,
+                            chat: str, msg_id: int) -> bool:
         try:
-            if entry["kind"] == "channel":
-                await client.get_chat(entry["owner"])
-                return False
-            user = await client.get_users(entry["owner"])
-            return bool(getattr(user, "is_deleted", False))
-        except GONE_ERRORS:
+            message = await client.get_messages(chat, msg_id)
+        except ACCESS_ERRORS:
+            # the account cannot read the chat — nothing is proven by that
+            log.debug("message check blocked for %s", entry.get("label"))
+            return False
+        except (UsernameNotOccupied, UsernameInvalid):
             return True
         except Exception as exc:
-            log.debug("check skipped for %s: %s", entry["label"], exc)
+            log.debug("message check skipped for %s: %s", entry.get("label"), exc)
             return False
+        # the post is still there: whatever happened to its author, the target lives
+        return message is None
+
+    async def _owner_gone(self, client: Client, entry: dict) -> bool:
+        if entry.get("kind") == "channel":
+            try:
+                await client.get_chat(entry["owner"])
+                return False
+            except ACCESS_ERRORS:
+                # banned or not a member — a reason to stop checking, not a notice
+                return False
+            except (UsernameNotOccupied, UsernameInvalid):
+                return True
+            except Exception as exc:
+                log.debug("chat check skipped for %s: %s", entry.get("label"), exc)
+                return False
+        try:
+            user = await client.get_users(entry["owner"])
+        except ACCESS_ERRORS:
+            return False
+        except (UsernameNotOccupied, UsernameInvalid):
+            return True
+        except Exception as exc:
+            log.debug("user check skipped for %s: %s", entry.get("label"), exc)
+            return False
+        return bool(getattr(user, "is_deleted", False))
+
+    async def _gone(self, client: Client, entry: dict) -> bool:
+        found = self._message_of(entry)
+        if found is not None:
+            return await self._message_gone(client, entry, *found)
+        return await self._owner_gone(client, entry)
 
     async def _sweep(self) -> None:
         if not self.items:
@@ -245,28 +341,64 @@ class TargetMonitor:
         async with self.lock:
             if not self.items:
                 return
+            names = self.pool.names()
+            self._turn += 1
+            changed = False
+            suspects: list[dict] = []
             async with self._session() as client:
                 if client is None:
                     return
-                changed = False
                 for entry in list(self.items):
                     if await self._gone(client, entry):
-                        entry["hits"] = entry.get("hits", 0) + 1
+                        entry["hits"] = int(entry.get("hits") or 0) + 1
                         changed = True
                         if entry["hits"] >= 2:
-                            try:
-                                await self.notify(entry)
-                            except Exception:
-                                log.exception("notice failed for %s", entry["label"])
-                            self.items.remove(entry)
-                            log.info("target gone: %s", entry["label"])
+                            suspects.append(entry)
                     elif entry.get("hits"):
                         entry["hits"] = 0
                         changed = True
+            # before anything goes out, a second account has to agree
+            if suspects and len(names) > 1:
+                async with self._session(offset=1) as second:
+                    if second is not None:
+                        for entry in suspects:
+                            if not await self._gone(second, entry):
+                                entry["hits"] = 0
+                                changed = True
+            for entry in suspects:
+                if entry.get("hits", 0) < 2:
+                    continue
+                try:
+                    await self.notify(entry)
+                except Exception:
+                    log.exception("notice failed for %s", entry["label"])
+                if entry in self.items:
+                    self.items.remove(entry)
+                changed = True
+                log.info("target gone: %s", entry["label"])
             if changed:
                 self._save()
 
+    async def _restore(self) -> None:
+        known = {normalise(str(item.get("target") or "")) for item in self.items}
+        for chat_id, target, kind in RESTORE:
+            if normalise(target) in known:
+                continue
+            try:
+                entry = await self.watch(chat_id, target, kind)
+            except Exception:
+                log.exception("restore failed for %s", target)
+                continue
+            if entry is not None:
+                log.info("watch restored: %s", entry["label"])
+
     async def loop(self) -> None:
+        try:
+            await self._restore()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("monitor restore failed")
         while not self._stop.is_set():
             try:
                 await self._sweep()
