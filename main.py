@@ -25,6 +25,7 @@ import binding
 import captcha
 import cashier
 import gate as gating
+import events
 import guard
 import monitor as monitoring
 import report
@@ -100,6 +101,7 @@ async def notify_gone(entry: dict) -> None:
                            parse_mode="HTML")
         except Exception:
             log.exception("deletion notice failed for %s", entry["label"])
+    events.watch_gone(entry["label"], notice_link(entry))
 
 
 watcher = monitoring.TargetMonitor(
@@ -380,6 +382,7 @@ async def grant_command(chat_id: int, text: str) -> None:
     until = subs.extend(target, days)
     _, label = subs.status(target)
     log.info("grant: uid=%s days=%s until=%s", target, days, until)
+    events.granted(chat_id, target, days, label)
     await api.call(http, "sendMessage", chat_id=chat_id,
                    text=ui.grant_caption(target, label), parse_mode="HTML")
     try:
@@ -406,6 +409,7 @@ async def revoke_command(chat_id: int, text: str) -> None:
                        text=ui.grant_usage(), parse_mode="HTML")
         return
     subs.revoke(target)
+    events.revoked(chat_id, target)
     await api.call(http, "sendMessage", chat_id=chat_id,
                    text=ui.revoke_caption(target), parse_mode="HTML")
 
@@ -638,6 +642,7 @@ async def admin_input(chat_id: int, text: str) -> None:
                        text=ui.admin_done_caption(
                            f"Отправлено: {sent}. Не доставлено: {failed}."),
                        parse_mode="HTML")
+        events.broadcast(chat_id, sent, failed)
         return
 
     value = (text or "").strip()
@@ -650,9 +655,11 @@ async def admin_input(chat_id: int, text: str) -> None:
     if action == "grant":
         subs.extend(uid, 0)
         _, label = subs.status(uid)
+        events.granted(chat_id, uid, 0, label)
         notice, state = ui.sub_paid_caption("бессрочно", label), "Выдан доступ"
     else:
         subs.revoke(uid)
+        events.revoked(chat_id, uid)
         notice, state = ui.access_revoked(), "Отозван доступ"
     try:
         await api.call(http, "sendMessage", chat_id=uid, text=notice,
@@ -737,6 +744,7 @@ async def handle_message(msg: dict) -> None:
                            text=ui.allow_usage(), parse_mode="HTML")
             return
         added = guard.add(parts[1])
+        events.allow_changed(user_id, guard.normalize(parts[1]), added)
         await api.call(http, "sendMessage", chat_id=chat_id,
                        text=ui.allow_added(guard.normalize(parts[1]), added),
                        parse_mode="HTML")
@@ -749,6 +757,7 @@ async def handle_message(msg: dict) -> None:
                            text=ui.allow_usage(), parse_mode="HTML")
             return
         removed = guard.remove(parts[1])
+        events.allow_changed(user_id, guard.normalize(parts[1]), not removed)
         await api.call(http, "sendMessage", chat_id=chat_id,
                        text=ui.allow_removed(guard.normalize(parts[1]), removed),
                        parse_mode="HTML")
@@ -830,6 +839,7 @@ async def bind_channel(chat_id: int, title: str) -> None:
         return
     binding.bind(chat_id, title)
     log.info("channel bound: %s (%s)", title, chat_id)
+    events.channel_bound(chat_id, title)
     try:
         await access.retire_legacy(http)
     except Exception:
@@ -875,6 +885,7 @@ async def start_monitor(chat_id: int, target: str, kind: str) -> None:
                        parse_mode="HTML")
     except Exception:
         log.exception("monitor notice failed for chat %s", chat_id)
+    events.watch_started(chat_id, entry["label"])
 
 
 async def run_job(chat_id: int, target: str, kind: str, reason: str,
@@ -892,9 +903,13 @@ async def run_job(chat_id: int, target: str, kind: str, reason: str,
     total = pool.count()
     if total == 0:
         log.warning("report skipped for chat %s: empty session pool", chat_id)
+        events.report_failed(chat_id, target, "пул сессий пуст")
         await api.call(http, "sendMessage", chat_id=chat_id,
                        text="⚠️ Обработка временно недоступна.", parse_mode="HTML")
         return
+
+    events.report_started(chat_id, target, ui.TARGET_LABELS.get(kind, kind),
+                          report.REASON_LABELS.get(reason, reason))
 
     # a fresh bot-owned message: editing the user's own message is not allowed
     status = await api.call(http, "sendMessage", chat_id=chat_id,
@@ -938,6 +953,9 @@ async def run_job(chat_id: int, target: str, kind: str, reason: str,
         await api.send_document(http, chat_id, path, caption="📄 <b>Отчёт</b>")
     except Exception:
         log.exception("log delivery failed for chat %s", chat_id)
+
+    events.report_done(chat_id, target, result["ok"], result["failed"],
+                       result["total"])
 
 
 def write_log(target: str, kind: str, reason: str, result: dict,
@@ -990,7 +1008,11 @@ async def captcha_callback(cb: dict, chat_id: int, user_id: int,
         if not await member_of_log_channel(user_id):
             await show_gate2(chat_id, message_id)
             return
+        fresh = user_id not in users.all_ids()
         users.touch(user_id)
+        if fresh:
+            events.new_user(user_id,
+                            str((cb.get("from") or {}).get("username") or ""))
         if subs.active(user_id):
             await show_menu(chat_id, message_id)
         else:
@@ -1263,6 +1285,8 @@ async def main() -> None:
     http = ClientSession(timeout=ClientTimeout(total=POLL_TIMEOUT + 30))
 
     me = await api.call(http, "getMe")
+    events.bind(api, http)
+    await events.resolve()
     users.migrate()
     subs.migrate_forever()
     guard.seed(me["username"], me["id"], settings.admins, binding.channel_id())
@@ -1270,6 +1294,8 @@ async def main() -> None:
              me["username"], me["id"], pool.count(),
              binding.channel_id() or "not bound", settings.log_channel_id,
              paid_users())
+    events.online(users.count(), pool.count(), len(watcher.items),
+                  binding.channel_id() and "привязан" or "не привязан")
 
     if binding.channel_id():
         try:

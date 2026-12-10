@@ -14,6 +14,7 @@ import time
 from datetime import datetime
 
 from config import settings
+import events
 
 log = logging.getLogger("subs")
 
@@ -135,6 +136,7 @@ def activate(user_id: int, key: str, method: str, amount: float,
     rec["updated"] = now
     _save(data)
     _ledger(user_id, key, method, amount, currency)
+    events.paid(user_id, pl["label"], method, amount, currency)
     log.info("subscription: uid=%s plan=%s via %s until=%s",
              user_id, key, method, datetime.fromtimestamp(rec["until"]))
     return rec["until"]
@@ -204,5 +206,6 @@ def migrate_forever() -> int:
         if grant_forever(uid):
             granted += 1
     if granted:
+        events.migrated(granted)
         log.info("forever: migrated %s lifetime holders from the old store", granted)
     return granted
