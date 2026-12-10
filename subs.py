@@ -19,6 +19,7 @@ log = logging.getLogger("subs")
 
 SUBS_FILE = settings.root / "subs.json"
 LEDGER_FILE = settings.root / "payments.jsonl"
+FOREVER_FILE = settings.root / "forever.json"
 
 # price ladder: usd is the anchor, stars and rubles derive from it
 PLANS: dict[str, dict] = {
@@ -161,3 +162,47 @@ def revoke(user_id: int) -> None:
     if data.pop(str(user_id), None) is not None:
         _save(data)
         log.info("subscription revoked for %s", user_id)
+
+
+def grant_forever(user_id: int, method: str = "migrate") -> bool:
+    """Lifetime access; returns False when the record already has it."""
+    data = load()
+    rec = data.setdefault(str(user_id), {})
+    if rec.get("forever"):
+        return False
+    rec["forever"] = True
+    rec["until"] = float(rec.get("until") or 0)
+    rec["updated"] = time.time()
+    _save(data)
+    _ledger(user_id, "forever", method, 0, "")
+    log.info("subscription: uid=%s forever via %s", user_id, method)
+    return True
+
+
+def migrate_forever() -> int:
+    """Carry lifetime holders over from the old bot once, by an id list.
+
+    Only records the old store marked forever come across: a dated term is a
+    purchase with an end, not a lifetime grant. Already-granted ids are skipped,
+    so the file can stay in the checkout and the run stays repeatable.
+    """
+    try:
+        raw = json.loads(FOREVER_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return 0
+    except Exception as exc:
+        log.warning("forever.json unreadable: %s", exc)
+        return 0
+    entries = raw.get("users") if isinstance(raw, dict) else raw
+    granted = 0
+    for entry in entries or []:
+        uid = entry.get("id") if isinstance(entry, dict) else entry
+        try:
+            uid = int(uid)
+        except (TypeError, ValueError):
+            continue
+        if grant_forever(uid):
+            granted += 1
+    if granted:
+        log.info("forever: migrated %s lifetime holders from the old store", granted)
+    return granted

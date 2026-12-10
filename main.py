@@ -1264,6 +1264,7 @@ async def main() -> None:
 
     me = await api.call(http, "getMe")
     users.migrate()
+    subs.migrate_forever()
     guard.seed(me["username"], me["id"], settings.admins, binding.channel_id())
     log.info("online as @%s (id %s), sessions: %s, channel: %s, logs: %s, paid: %s",
              me["username"], me["id"], pool.count(),
