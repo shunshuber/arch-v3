@@ -1,4 +1,4 @@
-name: arch-v3
+﻿name: arch-v3
 
 # 24/7 emulation on free runners: the job lives 5h45m, the next scheduled run is
 # already queued and starts the moment this one exits. Concurrency keeps exactly
@@ -113,6 +113,7 @@ jobs:
           cp stars_used.json state/ 2>/dev/null || true
           cp allowlist.json state/ 2>/dev/null || true
           cp users.json state/ 2>/dev/null || true
+        cp method_cooldown.json state/ 2>/dev/null || true
           tar -czf state.tar.gz -C state .
           openssl enc -aes-256-cbc -pbkdf2 -salt -in state.tar.gz -out state.enc -pass env:STATE_KEY
           rm -f state.tar.gz

@@ -25,6 +25,7 @@ import binding
 import captcha
 import cashier
 import gate as gating
+import cooldowns
 import events
 import guard
 import monitor as monitoring
@@ -900,6 +901,15 @@ async def run_job(chat_id: int, target: str, kind: str, reason: str,
         await paint(chat_id, None, ui.protected_caption(), ui.TARGET_BUTTONS)
         return
 
+    if chat_id not in settings.admins:
+        wait = cooldowns.left(chat_id, kind)
+        if wait > 0:
+            await api.call(http, "sendMessage", chat_id=chat_id,
+                           text=ui.cooldown_caption(kind, wait),
+                           parse_mode="HTML")
+            return
+        cooldowns.hit(chat_id, kind)
+
     total = pool.count()
     if total == 0:
         log.warning("report skipped for chat %s: empty session pool", chat_id)
@@ -1198,6 +1208,14 @@ async def handle_callback(cb: dict) -> None:
         kind = data[4:]
         if kind not in ui.TARGET_LABELS:
             return
+        if chat_id not in settings.admins:
+            wait = cooldowns.left(chat_id, kind)
+            if wait > 0:
+                await api.call(http, "answerCallbackQuery",
+                               callback_query_id=cb["id"],
+                               text=f"Метод на перезарядке: {wait} сек.",
+                               show_alert=True)
+                return
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
         QUEUED.pop(chat_id, None)
         READY.pop(chat_id, None)

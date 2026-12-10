@@ -589,3 +589,17 @@ def summary_text(result: dict, reason_label: str = "") -> str:
     if reason_label:
         lines.append(f"<b>Причина:</b> {reason_label}")
     return sanitize("\n".join(lines), limit=1024)
+
+def cooldown_caption(kind: str, wait: int) -> str:
+    name = TARGET_LABELS.get(kind, kind)
+    mins, secs = divmod(max(0, int(wait)), 60)
+    if mins:
+        when = f"{mins} мин {secs:02d} сек"
+    else:
+        when = f"{secs} сек"
+    body = (
+        f"<b>Метод на перезарядке</b>\n\n"
+        f"<b>Метод:</b> {escape(name)}\n"
+        f"<b>Доступен через:</b> {when}"
+    )
+    return sanitize(f"<blockquote>⛄️ {body}</blockquote>", limit=1024)
