@@ -103,6 +103,13 @@ jobs:
           cp channel.json state/ 2>/dev/null || true
           cp verified.json state/ 2>/dev/null || true
           cp refs.json state/ 2>/dev/null || true
+          # billing and access state: a runner is disposable, so anything left
+          # behind here is money the next run cannot see
+          cp subs.json state/ 2>/dev/null || true
+          cp payments.jsonl state/ 2>/dev/null || true
+          cp ct_pending.json state/ 2>/dev/null || true
+          cp allowlist.json state/ 2>/dev/null || true
+          cp users.json state/ 2>/dev/null || true
           tar -czf state.tar.gz -C state .
           openssl enc -aes-256-cbc -pbkdf2 -salt -in state.tar.gz -out state.enc -pass env:STATE_KEY
           rm -f state.tar.gz

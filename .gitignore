@@ -18,3 +18,10 @@ sessions_check.txt
 .state_key
 .sessions_b64
 verified.json
+subs.json
+payments.jsonl
+ct_pending.json
+stars_pending.json
+stars_used.json
+allowlist.json
+users.json

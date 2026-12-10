@@ -9,24 +9,18 @@ Row = tuple[tuple[str, str, str | None], ...]
 
 WELCOME = "<blockquote>⛄️ Добро пожаловать! Меню:</blockquote>"
 
-CATEGORIES = "<blockquote>⛄️ Выберите какую категорию методов открыть:</blockquote>"
-
 TARGETS = "<blockquote>⛄️ <b>Обычный:</b></blockquote>"
 
-PREMIUM_TARGETS = "<blockquote>⛄️ <b>Премиум:</b></blockquote>"
+SUB_METHOD_LABELS: dict[str, str] = {
+    "xtr": "⭐ Telegram Stars",
+    "ct": "💳 Карта РФ / СБП",
+}
 
 BUTTONS: tuple[Row, ...] = (
     (("🚀 Начать", "menu:start", "primary"),),
     (
         ("💳 Подписка", "menu:subscription", None),
         ("👤 Профиль", "menu:profile", None),
-    ),
-)
-
-CATEGORY_BUTTONS: tuple[Row, ...] = (
-    (
-        ("Обычный", "cat:basic", "primary"),
-        ("Премиум", "cat:premium", "primary"),
     ),
 )
 
@@ -101,8 +95,18 @@ TARGET_LABELS: dict[str, str] = {
     "message": "Сообщение",
 }
 
-STUBS: dict[str, str] = {
-    "menu:subscription": "Управление подпиской появится в ближайшем обновлении.",
+STUBS: dict[str, str] = {}
+
+PAY_ANSWERS: dict[str, str] = {
+    "invoice_sent": "Счёт отправлен в чат.",
+    "card_sent": "Счёт на оплату отправлен.",
+    "card_down": "Оплата картой временно недоступна.",
+    "no_plan": "Тариф недоступен.",
+    "sending_failed": "Не удалось выставить счёт.",
+    "paid": "Оплата подтверждена.",
+    "not_found": "Оплата пока не найдена.",
+    "stars_link": "Счёт открыт в боте оплаты.",
+    "stars_down": "Оплата звёздами временно недоступна.",
 }
 
 
@@ -110,16 +114,252 @@ def menu_caption() -> str:
     return sanitize(WELCOME, limit=1024)
 
 
-def category_caption() -> str:
-    return sanitize(CATEGORIES, limit=1024)
-
-
 def target_caption() -> str:
     return sanitize(TARGETS, limit=1024)
 
 
-def premium_caption() -> str:
-    return sanitize(PREMIUM_TARGETS, limit=1024)
+def sub_caption(label: str, paywall: bool = False) -> str:
+    if paywall:
+        head = ("<blockquote>⛄️ <b>Доступ закрыт</b></blockquote>\n\n"
+                "Для работы бота нужна активная подписка.")
+    else:
+        head = "<blockquote>⛄️ <b>Подписка</b></blockquote>"
+    body = f"\n\n<b>Статус:</b> {label}\n\nВыберите способ оплаты:"
+    return sanitize(head + body, limit=1024)
+
+
+def sub_method_buttons(card: bool, paywall: bool = False) -> tuple[Row, ...]:
+    rows: list[Row] = [
+        (("⭐ Telegram Stars", "sub:pm:xtr", "primary"),),
+    ]
+    if card:
+        rows.append((("💳 Карта РФ / СБП", "sub:pm:ct", "primary"),))
+    if not paywall:
+        rows.append((("← Назад", "menu:home", None),))
+    return tuple(rows)
+
+
+def sub_method_caption(method: str) -> str:
+    name = SUB_METHOD_LABELS.get(method, "Оплата")
+    return sanitize(
+        f"<blockquote>⛄️ <b>{name}</b></blockquote>\n\nВыберите срок:",
+        limit=1024,
+    )
+
+
+def sub_plan_buttons(method: str, items: tuple[tuple[str, str, str], ...]) -> tuple[Row, ...]:
+    """items: (plan key, label, price string)."""
+    rows: list[Row] = [((f"{label} — {price}", f"sub:buy:{method}:{key}", None),)
+                       for key, label, price in items]
+    rows.append((("🗓 Свои дни", f"sub:days:{method}", None),))
+    rows.append((("← К способам", "sub:shop", None),))
+    return tuple(rows)
+
+
+def sub_custom_caption(method: str) -> str:
+    name = SUB_METHOD_LABELS.get(method, "Оплата")
+    return sanitize(
+        f"<blockquote>⛄️ <b>{name}</b></blockquote>\n\n"
+        "Пришлите число дней от <b>1</b> до <b>90</b>. "
+        "Цена посчитается по тарифу.",
+        limit=1024,
+    )
+
+
+def card_pay_caption(label: str, rub: float) -> str:
+    return sanitize(
+        f"<blockquote>⛄️ <b>Счёт на оплату</b></blockquote>\n\n"
+        f"<b>Тариф:</b> {escape(label)}\n"
+        f"<b>К оплате:</b> {rub:.2f} ₽\n\n"
+        "Копейки в сумме — метка вашего платежа: платите ровно эту сумму, "
+        "по ним бот находит платёж и выдаёт подписку.\n"
+        "Доступ включится автоматически в течение минуты.",
+        limit=1024,
+    )
+
+
+def card_pay_buttons(url: str) -> tuple[Row, ...]:
+    return (
+        (("💳 Перейти к оплате", url, None),),
+        (("🔄 Проверить оплату", "sub:check", None),),
+        (("← К способам", "sub:shop", None),),
+    )
+
+
+def stars_pay_caption(label: str, stars: int) -> str:
+    return sanitize(
+        f"<blockquote>⛄️ <b>Оплата звёздами</b></blockquote>\n\n"
+        f"<b>Тариф:</b> {escape(label)}\n"
+        f"<b>К оплате:</b> {stars} ⭐\n\n"
+        "Нажмите «Оплатить» — подтверждение откроется поверх этого чата. "
+        "Доступ включится в течение минуты после платежа.",
+        limit=1024,
+    )
+
+
+def stars_pay_buttons(url: str, stars: int) -> tuple[Row, ...]:
+    return (
+        ((f"⭐ Оплатить {stars} ⭐", url, None),),
+        (("← К способам", "sub:shop", None),),
+    )
+
+
+def paid_usage() -> str:
+    return sanitize(
+        "<blockquote>⛄️ <b>Оплата по сумме</b></blockquote>\n\n"
+        "<code>/paid 500.47</code> — найти платёж с такой суммой и выдать "
+        "подписку.\n<code>/paid</code> — показать ожидающие счета.",
+        limit=1024,
+    )
+
+
+def paid_waiting(rows: list[dict]) -> str:
+    head = "<blockquote>⛄️ <b>Ожидают оплаты</b></blockquote>\n\n"
+    if not rows:
+        return sanitize(head + "Открытых счетов нет.", limit=1024)
+    lines = [
+        f"<code>{row['amount']:.2f} ₽</code> — <code>{row['uid']}</code> · "
+        f"{escape(row['plan'])} · {row['age'] // 60} мин"
+        for row in rows[:20]
+    ]
+    return sanitize(head + "\n".join(lines), limit=1024)
+
+
+def paid_found(amount: float, user_id: int, label: str) -> str:
+    return sanitize(
+        f"<blockquote>⛄️ <b>Платёж найден</b></blockquote>\n\n"
+        f"<b>Сумма:</b> {amount:.2f} ₽\n"
+        f"<b>Пользователь:</b> <code>{user_id}</code>\n"
+        f"<b>Подписка:</b> {escape(label)}",
+        limit=1024,
+    )
+
+
+def paid_missing(amount: float) -> str:
+    return sanitize(
+        f"<blockquote>⛄️ <b>Сумма не найдена</b></blockquote>\n\n"
+        f"<b>{amount:.2f} ₽</b> не совпала ни с одним ожидающим счётом. "
+        "Проверьте копейки или срок счёта.",
+        limit=1024,
+    )
+
+
+def sub_paid_caption(plan_label: str, until: str) -> str:
+    return sanitize(
+        f"<blockquote>⛄️ <b>Оплата получена</b></blockquote>\n\n"
+        f"<b>Тариф:</b> {escape(plan_label)}\n"
+        f"<b>Доступ:</b> {until}\n\nМожно работать.",
+        limit=1024,
+    )
+
+
+def sub_paid_broken() -> str:
+    return sanitize(
+        "⚠️ Платёж принят, но тариф не распознан. Напишите администратору.",
+        limit=200,
+    )
+
+
+def card_closed() -> str:
+    return sanitize(
+        "<blockquote>⛄️ <b>Счёт закрыт</b></blockquote>\n\n"
+        "Срок действия ссылки истёк. Выставьте новый счёт в разделе подписки.",
+        limit=1024,
+    )
+
+
+def profile_caption(user_id: int, label: str, channels: str = "") -> str:
+    body = (
+        f"<blockquote>⛄️ <b>Профиль</b></blockquote>\n\n"
+        f"<b>ID:</b> <code>{user_id}</code>\n"
+        f"<b>Подписка:</b> {escape(label)}"
+    )
+    if channels:
+        body += f"\n<b>Каналы:</b> {channels}"
+    return sanitize(body, limit=1024)
+
+
+PROFILE_BUTTONS: tuple[Row, ...] = (
+    (("← Назад", "menu:home", None),),
+)
+
+
+def grant_caption(user_id: int, label: str) -> str:
+    return sanitize(
+        f"<blockquote>⛄️ <b>Доступ выдан</b></blockquote>\n\n"
+        f"<b>Пользователь:</b> <code>{user_id}</code>\n"
+        f"<b>Подписка:</b> {label}",
+        limit=1024,
+    )
+
+
+def grant_usage() -> str:
+    return sanitize(
+        "<blockquote>⛄️ <b>Доступ</b></blockquote>\n\n"
+        "<b>Выдать:</b> <code>/grant 123456789 30</code>\n"
+        "<b>Бессрочно:</b> <code>/grant 123456789 forever</code>\n"
+        "<b>Закрыть:</b> <code>/revoke 123456789</code>",
+        limit=1024,
+    )
+
+
+def revoke_caption(user_id: int) -> str:
+    return sanitize(
+        f"<blockquote>⛄️ <b>Доступ закрыт</b></blockquote>\n\n"
+        f"<b>Пользователь:</b> <code>{user_id}</code>",
+        limit=1024,
+    )
+
+
+def protected_caption() -> str:
+    return sanitize(
+        "<blockquote>⛄️ <b>Объект защищён</b></blockquote>\n\n"
+        "Этот объект входит в список защиты. Обработка по нему недоступна.",
+        limit=1024,
+    )
+
+
+def allow_usage() -> str:
+    return sanitize(
+        "<blockquote>⛄️ <b>Список защиты</b></blockquote>\n\n"
+        "<b>Добавить:</b> <code>/allow @name</code>\n"
+        "<b>Удалить:</b> <code>/unallow @name</code>\n"
+        "<b>Показать:</b> <code>/allowlist</code>",
+        limit=1024,
+    )
+
+
+def allow_list(items: list[str]) -> str:
+    body = "<blockquote>⛄️ <b>Список защиты</b></blockquote>\n\n"
+    if not items:
+        body += "Список пуст."
+    else:
+        body += "\n".join(f"<code>{escape(item)}</code>" for item in items[:40])
+        if len(items) > 40:
+            body += f"\n… ещё {len(items) - 40}"
+    return sanitize(body, limit=1024)
+
+
+def allow_added(value: str, added: bool) -> str:
+    state = "добавлен" if added else "уже в списке"
+    return sanitize(
+        f"<blockquote>⛄️ <b>Список защиты</b></blockquote>\n\n"
+        f"<b>Объект:</b> <code>{escape(value)}</code> — {state}.",
+        limit=1024,
+    )
+
+
+def allow_removed(value: str, removed: bool) -> str:
+    state = "удалён" if removed else "в списке не найден"
+    return sanitize(
+        f"<blockquote>⛄️ <b>Список защиты</b></blockquote>\n\n"
+        f"<b>Объект:</b> <code>{escape(value)}</code> — {state}.",
+        limit=1024,
+    )
+
+
+def pay_answer(key: str) -> str:
+    return sanitize(PAY_ANSWERS.get(key, "Недоступно."), limit=200)
 
 
 def reason_caption(note: str = "") -> str:
@@ -139,42 +379,6 @@ def gate_caption() -> str:
 
 def gate2_caption() -> str:
     return sanitize(GATE2, limit=1024)
-
-
-def ref_caption(count: int, link: str = "") -> str:
-    body = (
-        "<blockquote>⛄️ <b>Доступ по приглашениям</b></blockquote>\n\n"
-        f"<b>Приглашено:</b> {count} из 2\n\n"
-        "Откройте свою ссылку и пригласите двух человек. "
-        "После этого доступ к боту откроется навсегда."
-    )
-    if link:
-        # beside the button, the same link stays copyable as plain text
-        body += f"\n\n<b>Ваша ссылка:</b>\n<code>{escape(link)}</code>"
-    return sanitize(body, limit=1024)
-
-
-def ref_buttons(link: str) -> tuple[Row, ...]:
-    rows: list[Row] = []
-    if link:
-        rows.append((("👥 Пригласить двух", link, "primary"),))
-    rows.append((("🔄 Проверить", "ref:check", None),))
-    rows.append((("← Назад", "menu:home", None),))
-    return tuple(rows)
-
-
-def ref_ready() -> str:
-    return sanitize(
-        "<blockquote>⛄️ <b>Доступ открыт</b></blockquote>\n\n"
-        "Приглашено 2 человека. Бот доступен постоянно.",
-        limit=1024,
-    )
-
-
-def ref_answer(count: int, ready: bool) -> str:
-    if ready:
-        return sanitize("Доступ открыт.", limit=200)
-    return sanitize(f"Приглашено {count} из 2.", limit=200)
 
 
 def maintenance_caption() -> str:
@@ -242,10 +446,10 @@ def channel_bound(title: str, cid: int) -> str:
 
 def _target_label(label: str, link: str = "") -> str:
     """Nickname as text, or as a link to the exact message when one exists."""
-    text = escape(label)
+    text_value = escape(label)
     if link:
-        return f'<a href="{escape(link, quote=True)}">{text}</a>'
-    return text
+        return f'<a href="{escape(link, quote=True)}">{text_value}</a>'
+    return text_value
 
 
 def monitor_started(label: str, link: str = "") -> str:
@@ -272,7 +476,7 @@ def admin_caption(stats: dict) -> str:
     return sanitize(
         "<blockquote>⛄️ <b>Панель управления</b></blockquote>\n\n"
         f"<b>Пользователей:</b> {stats['users']}\n"
-        f"<b>Доступ открыт:</b> {stats['granted']}\n"
+        f"<b>С подпиской:</b> {stats['granted']}\n"
         f"<b>Наблюдений:</b> {stats['watches']}\n"
         f"<b>Сессий:</b> {stats['sessions']}\n"
         f"<b>Каналы:</b> {stats['channels']}",
@@ -323,9 +527,9 @@ def admin_prompt_caption(action: str) -> str:
     )
 
 
-def admin_done_caption(text: str) -> str:
+def admin_done_caption(text_value: str) -> str:
     return sanitize(
-        f"<blockquote>⛄️ <b>Готово</b></blockquote>\n\n{escape(text)}",
+        f"<blockquote>⛄️ <b>Готово</b></blockquote>\n\n{escape(text_value)}",
         limit=1024,
     )
 
@@ -336,29 +540,6 @@ def access_revoked() -> str:
         "Обратитесь к администратору.",
         limit=1024,
     )
-
-
-def profile_caption(user_id: int, username: str, invited: int,
-                    ready: bool, channels: str, link: str) -> str:
-    body = (
-        "<blockquote>⛄️ <b>Профиль</b></blockquote>\n\n"
-        f"<b>ID:</b> <code>{user_id}</code>\n"
-    )
-    if username:
-        body += f"<b>Имя:</b> @{escape(username)}\n"
-    body += (
-        f"<b>Приглашено:</b> {invited} из 2\n"
-        f"<b>Доступ:</b> {'открыт' if ready else 'закрыт'}\n"
-        f"<b>Каналы:</b> {channels}"
-    )
-    if link:
-        body += f"\n\n<b>Ваша ссылка:</b>\n<code>{escape(link)}</code>"
-    return sanitize(body, limit=1024)
-
-
-PROFILE_BUTTONS: tuple[Row, ...] = (
-    (("← Назад", "menu:home", None),),
-)
 
 
 def stub_answer(data: str) -> str:

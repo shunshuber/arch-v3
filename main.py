@@ -13,19 +13,23 @@ import logging
 import signal
 import socket
 import tarfile
+import time
 from datetime import datetime
 from html import escape
 from pathlib import Path
 
 from aiohttp import ClientSession, ClientTimeout
 
+import billing
 import binding
 import captcha
 import gate as gating
+import guard
 import monitor as monitoring
-import refs
 import report
+import subs
 import ui
+import users
 from botapi import BotAPI
 from config import settings
 from lexicon import sanitize, scan
@@ -46,8 +50,6 @@ session_lock = asyncio.Lock()
 access = gating.Gate(api, settings.admins)
 log_access = gating.Gate(api, settings.admins, settings.log_channel_id)
 
-# chat_id -> chosen category ("basic"/"premium"), only affects the screen caption
-CATEGORY: dict[int, str] = {}
 # chat_id -> target kind, set when a target button is pressed
 WAITING: dict[int, str] = {}
 # chat_id -> (kind, target), set when a link arrives and a reason is picked
@@ -56,6 +58,8 @@ QUEUED: dict[int, tuple[str, str]] = {}
 READY: dict[int, tuple[str, str, str]] = {}
 # chats that are currently expected to send that text
 AWAIT_NOTE: set[int] = set()
+# chat_id -> payment method, set when the user is typing a custom term
+AWAIT_DAYS: dict[int, str] = {}
 # chat_id -> admin action awaiting an id or a broadcast text
 AWAIT_ADMIN: dict[int, str] = {}
 # user_id -> task watching a freshly issued invite
@@ -107,12 +111,12 @@ watcher = monitoring.TargetMonitor(
 def acquire_instance_lock() -> None:
     """A second copy would fight the first for getUpdates and win nothing."""
     global _lock
-    guard = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        guard.bind(("127.0.0.1", INSTANCE_PORT))
+        sock.bind(("127.0.0.1", INSTANCE_PORT))
     except OSError:
         raise SystemExit("another ARCH V3 instance is already polling this token")
-    _lock = guard
+    _lock = sock
 
 
 async def permitted(user_id: int, *, refresh: bool = False) -> bool:
@@ -152,14 +156,21 @@ async def show_menu(chat_id: int, message_id: int | None = None) -> None:
     await paint(chat_id, message_id, ui.menu_caption(), ui.BUTTONS)
 
 
+def paid_users() -> int:
+    """Live subscription records — the paid audience, not everyone who wrote."""
+    now = time.time()
+    return sum(1 for rec in subs.load().values()
+               if rec.get("forever") or float(rec.get("until") or 0) > now)
+
+
 def admin_stats() -> dict:
     channels = (
         ("✅" if binding.channel_id() else "❌") + " / " +
         ("✅" if log_access.enabled() else "❌")
     )
     return {
-        "users": refs.total_users(),
-        "granted": len(refs.load().get("granted") or {}),
+        "users": users.count(),
+        "granted": paid_users(),
         "watches": len(watcher.items),
         "sessions": pool.count(),
         "channels": channels,
@@ -193,34 +204,18 @@ async def show_gate2(chat_id: int, message_id: int | None = None) -> None:
     await paint(chat_id, message_id, ui.gate2_caption(), ui.GATE2_BUTTONS)
 
 
-async def show_ref(chat_id: int, user_id: int,
-                   message_id: int | None = None) -> None:
-    link = refs.link(user_id)
-    await paint(chat_id, message_id, ui.ref_caption(refs.count(user_id), link),
-                ui.ref_buttons(link))
+async def show_paywall(chat_id: int, user_id: int,
+                       message_id: int | None = None) -> None:
+    _, label = subs.status(user_id)
+    await paint(chat_id, message_id, ui.sub_caption(label, paywall=True),
+                ui.sub_method_buttons(billing.card_enabled(), paywall=True))
 
 
-async def accept_referral(text: str, invitee: int) -> None:
-    """A /start with a ref code stages the invite, silently for the guest."""
-    parts = text.split(maxsplit=1)
-    if len(parts) != 2 or not parts[1].startswith("ref_"):
-        return
-    refs.stage(refs.owner(parts[1][4:].strip()), invitee)
-
-
-async def settle_referral(invitee: int) -> None:
-    """Called only after captcha and channel membership are confirmed."""
-    result = refs.claim(invitee)
-    if result is None:
-        return
-    owner, count, fresh = result
-    log.info("referral settled: %s invited %s -> %s/2", invitee, owner, count)
-    if fresh:
-        try:
-            await api.call(http, "sendMessage", chat_id=owner,
-                           text=ui.ref_ready(), parse_mode="HTML")
-        except Exception as exc:
-            log.warning("referral notice to %s failed: %s", owner, exc)
+async def show_subscription(chat_id: int, user_id: int,
+                            message_id: int | None = None) -> None:
+    _, label = subs.status(user_id)
+    await paint(chat_id, message_id, ui.sub_caption(label),
+                ui.sub_method_buttons(billing.card_enabled()))
 
 
 async def show_captcha(chat_id: int, user_id: int, message_id: int | None = None,
@@ -228,6 +223,218 @@ async def show_captcha(chat_id: int, user_id: int, message_id: int | None = None
     a, b, options = captcha.issue(user_id)
     await paint(chat_id, message_id, ui.captcha_caption(a, b, wrong),
                 ui.captcha_buttons(options))
+
+
+# --------------------------------------------------------------------------
+# payments
+# --------------------------------------------------------------------------
+
+def plan_buttons(method: str, user_id: int):
+    items = []
+    for key in subs.ORDER:
+        pl = subs.plan(key)
+        if method == "xtr":
+            price = f"{subs.stars_price(key)} ⭐"
+        else:
+            # the card sum carries the user's kopecks, show it exactly
+            price = f"{billing.card_amount(user_id, key):.2f} ₽"
+        items.append((key, pl["label"], price))
+    return ui.sub_plan_buttons(method, tuple(items))
+
+
+async def start_payment(chat_id: int, user_id: int, method: str, key: str) -> str:
+    """Put an invoice in front of the user; the answer key goes to the tap."""
+    if http is None:
+        return "sending_failed"
+    pl = subs.plan(key)
+    if pl is None:
+        return "no_plan"
+    log.info("payment: uid=%s method=%s plan=%s", user_id, method, key)
+    if method == "xtr":
+        url = await billing.stars_link(api, http, user_id, key)
+        if not url:
+            return "stars_down"
+        await api.send_prompt(http, chat_id,
+                              ui.stars_pay_caption(pl["label"],
+                                                   subs.stars_price(key)),
+                              ui.stars_pay_buttons(url, subs.stars_price(key)))
+        return "stars_link"
+    if method == "ct":
+        if not billing.card_enabled():
+            return "card_down"
+        invoice = await billing.card_invoice(user_id, key)
+        if not invoice:
+            return "card_down"
+        await api.send_prompt(http, chat_id,
+                              ui.card_pay_caption(pl["label"], invoice["amount"]),
+                              ui.card_pay_buttons(invoice["url"]))
+        return "card_sent"
+    return "no_plan"
+
+
+async def billing_callback(cb: dict, data: str, chat_id: int, user_id: int,
+                           message_id: int | None, edit) -> None:
+    if http is None:
+        return
+
+    if data == "sub:shop":
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        await show_subscription(chat_id, user_id, message_id)
+        return
+
+    if data == "sub:check":
+        try:
+            paid = await billing.card_check(api, http, user_id)
+        except Exception:
+            log.exception("payment check failed")
+            paid = False
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"],
+                       text=ui.pay_answer("paid" if paid else "not_found"),
+                       show_alert=not paid)
+        if paid:
+            await show_menu(chat_id, message_id)
+        return
+
+    if data.startswith("sub:pm:"):
+        method = data.rsplit(":", 1)[1]
+        if method not in ui.SUB_METHOD_LABELS:
+            return
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        await edit(ui.sub_method_caption(method), plan_buttons(method, user_id))
+        return
+
+    if data.startswith("sub:buy:"):
+        parts = data.split(":")
+        if len(parts) != 4:
+            return
+        method, key = parts[2], parts[3]
+        try:
+            answer = await start_payment(chat_id, user_id, method, key)
+        except Exception:
+            log.exception("invoice failed: %s %s", method, key)
+            answer = "sending_failed"
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"],
+                       text=ui.pay_answer(answer),
+                       show_alert=answer not in ("invoice_sent", "card_sent",
+                                                 "stars_link"))
+        return
+
+    if data.startswith("sub:days:"):
+        method = data.rsplit(":", 1)[1]
+        if method not in ui.SUB_METHOD_LABELS:
+            return
+        AWAIT_DAYS[chat_id] = method
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        await edit(ui.sub_custom_caption(method),
+                   ((("← Назад", f"sub:pm:{method}", None),),))
+        return
+
+
+async def days_received(chat_id: int, user_id: int, text: str) -> None:
+    if http is None:
+        return
+    method = AWAIT_DAYS.get(chat_id, "xtr")
+    count = text.strip()
+    if not count.isdigit() or not 1 <= int(count) <= 90:
+        await api.send_prompt(http, chat_id, ui.sub_custom_caption(method),
+                              ((("← Назад", f"sub:pm:{method}", None),),))
+        return
+    AWAIT_DAYS.pop(chat_id, None)
+    try:
+        answer = await start_payment(chat_id, user_id, method, f"x{int(count)}")
+    except Exception:
+        log.exception("custom invoice failed")
+        answer = "sending_failed"
+    if answer not in ("invoice_sent", "card_sent", "stars_link"):
+        await api.call(http, "sendMessage", chat_id=chat_id,
+                       text=ui.pay_answer(answer), parse_mode="HTML")
+
+
+async def grant_command(chat_id: int, text: str) -> None:
+    if http is None:
+        return
+    parts = text.split()
+    if len(parts) != 3:
+        await api.call(http, "sendMessage", chat_id=chat_id,
+                       text=ui.grant_usage(), parse_mode="HTML")
+        return
+    try:
+        target = int(parts[1])
+    except ValueError:
+        await api.call(http, "sendMessage", chat_id=chat_id,
+                       text=ui.grant_usage(), parse_mode="HTML")
+        return
+    arg = parts[2].lower()
+    if arg in ("forever", "навсегда", "бессрочно"):
+        days = 0
+    elif arg.isdigit() and int(arg) <= 3650:
+        days = int(arg)
+    else:
+        await api.call(http, "sendMessage", chat_id=chat_id,
+                       text=ui.grant_usage(), parse_mode="HTML")
+        return
+    until = subs.extend(target, days)
+    _, label = subs.status(target)
+    log.info("grant: uid=%s days=%s until=%s", target, days, until)
+    await api.call(http, "sendMessage", chat_id=chat_id,
+                   text=ui.grant_caption(target, label), parse_mode="HTML")
+    try:
+        await api.call(http, "sendMessage", chat_id=target,
+                       text=ui.sub_paid_caption(
+                           "бессрочно" if days == 0 else f"{days} дн.", label),
+                       parse_mode="HTML")
+    except Exception as exc:
+        log.info("grant notice to %s skipped: %s", target, exc)
+
+
+async def revoke_command(chat_id: int, text: str) -> None:
+    if http is None:
+        return
+    parts = text.split()
+    if len(parts) != 2:
+        await api.call(http, "sendMessage", chat_id=chat_id,
+                       text=ui.grant_usage(), parse_mode="HTML")
+        return
+    try:
+        target = int(parts[1])
+    except ValueError:
+        await api.call(http, "sendMessage", chat_id=chat_id,
+                       text=ui.grant_usage(), parse_mode="HTML")
+        return
+    subs.revoke(target)
+    await api.call(http, "sendMessage", chat_id=chat_id,
+                   text=ui.revoke_caption(target), parse_mode="HTML")
+
+
+async def paid_command(chat_id: int, text: str) -> None:
+    """Operator settles a card payment by its exact sum.
+
+    The kopeck tail in the invoice amount belongs to one user id, so a payment
+    that the status endpoint never confirmed can still be traced back and
+    granted by hand: /paid 500.47.
+    """
+    if http is None:
+        return
+    parts = text.split()
+    if len(parts) == 1:
+        await api.call(http, "sendMessage", chat_id=chat_id,
+                       text=ui.paid_waiting(billing.waiting()), parse_mode="HTML")
+        return
+    raw = parts[1].replace(",", ".").replace("₽", "").strip()
+    try:
+        amount = round(float(raw), 2)
+    except ValueError:
+        await api.call(http, "sendMessage", chat_id=chat_id,
+                       text=ui.paid_usage(), parse_mode="HTML")
+        return
+    uid = await billing.settle_amount(api, http, amount)
+    if uid:
+        _, label = subs.status(uid)
+        await api.call(http, "sendMessage", chat_id=chat_id,
+                       text=ui.paid_found(amount, uid, label), parse_mode="HTML")
+    else:
+        await api.call(http, "sendMessage", chat_id=chat_id,
+                       text=ui.paid_missing(amount), parse_mode="HTML")
 
 
 # --------------------------------------------------------------------------
@@ -336,11 +543,10 @@ async def watch_join(chat_id: int, user_id: int, message_id: int, link: str) -> 
             if not await member_of_log_channel(user_id, refresh=True):
                 await show_gate2(chat_id)
                 return
-            await settle_referral(user_id)
-            if refs.active(user_id):
+            if subs.active(user_id):
                 await show_menu(chat_id)
             else:
-                await show_ref(chat_id, user_id)
+                await show_paywall(chat_id, user_id)
             return
     except asyncio.CancelledError:
         raise
@@ -385,11 +591,10 @@ async def watch_join2(chat_id: int, user_id: int, message_id: int, link: str) ->
             except Exception:
                 pass
             log.info("second channel joined by %s", user_id)
-            await settle_referral(user_id)
-            if refs.active(user_id):
+            if subs.active(user_id):
                 await show_menu(chat_id)
             else:
-                await show_ref(chat_id, user_id)
+                await show_paywall(chat_id, user_id)
             return
     except asyncio.CancelledError:
         raise
@@ -415,8 +620,7 @@ async def admin_input(chat_id: int, text: str) -> None:
                            text=ui.admin_done_caption("Текст пуст."),
                            parse_mode="HTML")
             return
-        ids = [int(value) for value in (refs.load().get("codes") or {})
-               if str(value).isdigit()]
+        ids = users.all_ids()
         sent = failed = 0
         for uid in ids:
             try:
@@ -440,10 +644,11 @@ async def admin_input(chat_id: int, text: str) -> None:
                        text=ui.admin_prompt_caption(action), parse_mode="HTML")
         return
     if action == "grant":
-        refs.grant(uid)
-        notice, state = ui.ref_ready(), "Выдан доступ"
+        subs.extend(uid, 0)
+        _, label = subs.status(uid)
+        notice, state = ui.sub_paid_caption("бессрочно", label), "Выдан доступ"
     else:
-        refs.revoke(uid)
+        subs.revoke(uid)
         notice, state = ui.access_revoked(), "Отозван доступ"
     try:
         await api.call(http, "sendMessage", chat_id=uid, text=notice,
@@ -468,13 +673,17 @@ async def handle_message(msg: dict) -> None:
     text = (msg.get("text") or msg.get("caption") or "").strip()
     log.info("rx message %s in %s: %r", msg["message_id"], chat_id, text[:80])
 
-    # an invite link must be credited before the guest hits the captcha
-    if text.startswith("/start"):
-        await accept_referral(text, user_id)
+    # an invoice paid inside the shop dialog still has to be settled here
+    payment = msg.get("successful_payment")
+    if payment:
+        await billing.stars_paid(api, http, msg, payment)
+        return
 
     if user_id not in settings.admins and not captcha.is_verified(user_id):
         await show_captcha(chat_id, user_id)
         return
+
+    users.touch(user_id)
 
     if not await permitted(user_id):
         await show_gate(chat_id)
@@ -483,9 +692,6 @@ async def handle_message(msg: dict) -> None:
     if not await member_of_log_channel(user_id):
         await show_gate2(chat_id)
         return
-
-    # a staged invite counts only now: captcha and both channels are cleared
-    await settle_referral(user_id)
 
     if user_id in settings.admins and msg.get("document"):
         if chat_id != user_id:
@@ -503,8 +709,53 @@ async def handle_message(msg: dict) -> None:
         await show_admin(chat_id)
         return
 
+    if user_id in settings.admins and text.startswith("/grant"):
+        await grant_command(chat_id, text)
+        return
+
+    if user_id in settings.admins and text.startswith("/revoke"):
+        await revoke_command(chat_id, text)
+        return
+
+    if user_id in settings.admins and text.startswith("/paid"):
+        await paid_command(chat_id, text)
+        return
+
+    if user_id in settings.admins and text.startswith("/allowlist"):
+        await api.call(http, "sendMessage", chat_id=chat_id,
+                       text=ui.allow_list(guard.load()), parse_mode="HTML")
+        return
+
+    if user_id in settings.admins and text.startswith("/allow"):
+        parts = text.split(maxsplit=1)
+        if len(parts) != 2:
+            await api.call(http, "sendMessage", chat_id=chat_id,
+                           text=ui.allow_usage(), parse_mode="HTML")
+            return
+        added = guard.add(parts[1])
+        await api.call(http, "sendMessage", chat_id=chat_id,
+                       text=ui.allow_added(guard.normalize(parts[1]), added),
+                       parse_mode="HTML")
+        return
+
+    if user_id in settings.admins and text.startswith("/unallow"):
+        parts = text.split(maxsplit=1)
+        if len(parts) != 2:
+            await api.call(http, "sendMessage", chat_id=chat_id,
+                           text=ui.allow_usage(), parse_mode="HTML")
+            return
+        removed = guard.remove(parts[1])
+        await api.call(http, "sendMessage", chat_id=chat_id,
+                       text=ui.allow_removed(guard.normalize(parts[1]), removed),
+                       parse_mode="HTML")
+        return
+
     if chat_id in AWAIT_ADMIN:
         await admin_input(chat_id, text)
+        return
+
+    if chat_id in AWAIT_DAYS:
+        await days_received(chat_id, user_id, text)
         return
 
     # a forwarded channel post carries the channel id — second way to bind
@@ -515,10 +766,10 @@ async def handle_message(msg: dict) -> None:
         await bind_channel(forward["id"], forward.get("title") or str(forward["id"]))
         return
 
-    # the gate covers using the bot; operator tooling stays reachable so the
-    # admin can still bind the channel and seed sessions before inviting two
-    if not refs.active(user_id):
-        await show_ref(chat_id, user_id)
+    # the gate covers using the bot; operator tooling above stays reachable so
+    # the admin can still bind the channel and seed sessions
+    if not subs.active(user_id):
+        await show_paywall(chat_id, user_id)
         return
 
     if text.startswith("/start"):
@@ -526,7 +777,6 @@ async def handle_message(msg: dict) -> None:
         QUEUED.pop(chat_id, None)
         READY.pop(chat_id, None)
         AWAIT_NOTE.discard(chat_id)
-        CATEGORY.pop(chat_id, None)
         try:
             await api.send_menu(http, chat_id, settings.banner,
                                 ui.menu_caption(), ui.BUTTONS)
@@ -558,6 +808,11 @@ async def handle_message(msg: dict) -> None:
         WAITING[chat_id] = kind
         await api.call(http, "sendMessage", chat_id=chat_id,
                        text=ui.target_prompt(kind), parse_mode="HTML")
+        return
+
+    if guard.protected(text):
+        log.info("target blocked by allowlist: %s", text)
+        await paint(chat_id, None, ui.protected_caption(), ui.TARGET_BUTTONS)
         return
 
     QUEUED[chat_id] = (report.kind_for_target(kind, text), text)
@@ -623,6 +878,12 @@ async def run_job(chat_id: int, target: str, kind: str, reason: str,
     if http is None:
         return
     kind = report.kind_for_target(kind, target)
+
+    # second check: a stored queue entry or a replayed callback cannot slip past
+    if guard.protected(target):
+        log.info("job blocked by allowlist: %s", target)
+        await paint(chat_id, None, ui.protected_caption(), ui.TARGET_BUTTONS)
+        return
 
     total = pool.count()
     if total == 0:
@@ -725,11 +986,11 @@ async def captcha_callback(cb: dict, chat_id: int, user_id: int,
         if not await member_of_log_channel(user_id):
             await show_gate2(chat_id, message_id)
             return
-        await settle_referral(user_id)
-        if refs.active(user_id):
+        users.touch(user_id)
+        if subs.active(user_id):
             await show_menu(chat_id, message_id)
         else:
-            await show_ref(chat_id, user_id, message_id)
+            await show_paywall(chat_id, user_id, message_id)
     else:
         await show_gate(chat_id, message_id)
 
@@ -807,11 +1068,10 @@ async def handle_callback(cb: dict) -> None:
             if not await member_of_log_channel(user_id, refresh=True):
                 await show_gate2(chat_id, message_id)
                 return
-            await settle_referral(user_id)
-            if refs.active(user_id):
+            if subs.active(user_id):
                 await show_menu(chat_id, message_id)
             else:
-                await show_ref(chat_id, user_id, message_id)
+                await show_paywall(chat_id, user_id, message_id)
         else:
             await show_gate(chat_id, message_id)
         return
@@ -828,13 +1088,20 @@ async def handle_callback(cb: dict) -> None:
             text="Доступ открыт." if ok else "Подписка пока не найдена.",
         )
         if ok:
-            await settle_referral(user_id)
-            if refs.active(user_id):
+            if not await permitted(user_id, refresh=True):
+                await show_gate(chat_id, message_id)
+                return
+            if subs.active(user_id):
                 await show_menu(chat_id, message_id)
             else:
-                await show_ref(chat_id, user_id, message_id)
+                await show_paywall(chat_id, user_id, message_id)
         else:
             await show_gate2(chat_id, message_id)
+        return
+
+    if not await permitted(user_id):
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        await show_gate(chat_id, message_id)
         return
 
     if not await member_of_log_channel(user_id):
@@ -842,37 +1109,35 @@ async def handle_callback(cb: dict) -> None:
         await show_gate2(chat_id, message_id)
         return
 
-    if data == "ref:check":
-        count = refs.count(user_id)
-        ready = refs.active(user_id)
-        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"],
-                       text=ui.ref_answer(count, ready))
-        if ready:
-            await show_menu(chat_id, message_id)
-        else:
-            await show_ref(chat_id, user_id, message_id)
+    # payment screens stay reachable until the subscription is live
+    if data.startswith("sub:"):
+        await billing_callback(cb, data, chat_id, user_id, message_id, edit)
+        return
+
+    if not subs.active(user_id):
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        await show_paywall(chat_id, user_id, message_id)
         return
 
     if data == "menu:profile":
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
-        username = str(cb["from"].get("username") or "")
         channels = (
             ("✅" if await permitted(user_id) else "❌") + " / " +
             ("✅" if await member_of_log_channel(user_id) else "❌")
         )
-        await edit(ui.profile_caption(user_id, username, refs.count(user_id),
-                                      refs.active(user_id), channels,
-                                      refs.link(user_id)), ui.PROFILE_BUTTONS)
-        return
-
-    if not refs.active(user_id):
-        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
-        await show_ref(chat_id, user_id, message_id)
+        _, label = subs.status(user_id)
+        await edit(ui.profile_caption(user_id, label, channels),
+                   ui.PROFILE_BUTTONS)
         return
 
     if data == "menu:start":
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
-        await edit(ui.category_caption(), ui.CATEGORY_BUTTONS)
+        await edit(ui.target_caption(), ui.TARGET_BUTTONS)
+        return
+
+    if data == "menu:subscription":
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        await show_subscription(chat_id, user_id, message_id)
         return
 
     if data == "menu:home":
@@ -882,14 +1147,7 @@ async def handle_callback(cb: dict) -> None:
 
     if data == "cat:basic":
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
-        CATEGORY[chat_id] = "basic"
         await edit(ui.target_caption(), ui.TARGET_BUTTONS)
-        return
-
-    if data == "cat:premium":
-        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
-        CATEGORY[chat_id] = "premium"
-        await edit(ui.premium_caption(), ui.TARGET_BUTTONS)
         return
 
     if data == "menu:targets":
@@ -897,9 +1155,7 @@ async def handle_callback(cb: dict) -> None:
         QUEUED.pop(chat_id, None)
         READY.pop(chat_id, None)
         AWAIT_NOTE.discard(chat_id)
-        caption = (ui.premium_caption() if CATEGORY.get(chat_id) == "premium"
-                   else ui.target_caption())
-        await edit(caption, ui.TARGET_BUTTONS)
+        await edit(ui.target_caption(), ui.TARGET_BUTTONS)
         return
 
     if data == "note:skip":
@@ -955,7 +1211,8 @@ async def poll_loop() -> None:
         try:
             params: dict = {
                 "timeout": POLL_TIMEOUT,
-                "allowed_updates": ["message", "callback_query", "channel_post"],
+                "allowed_updates": ["message", "callback_query", "channel_post",
+                                    "pre_checkout_query"],
             }
             if offset is not None:
                 params["offset"] = offset
@@ -976,6 +1233,9 @@ async def poll_loop() -> None:
                     await handle_callback(update["callback_query"])
                 elif "channel_post" in update:
                     await handle_channel_post(update["channel_post"])
+                elif "pre_checkout_query" in update:
+                    # the shop bot's own Stars invoices are approved here
+                    await billing.pre_checkout(api, http, update["pre_checkout_query"])
             except Exception:
                 log.exception("update %s failed", update.get("update_id"))
 
@@ -1003,12 +1263,12 @@ async def main() -> None:
     http = ClientSession(timeout=ClientTimeout(total=POLL_TIMEOUT + 30))
 
     me = await api.call(http, "getMe")
-    refs.bind_username(me["username"])
-    refs.purge()
-    granted = len(refs.load().get("granted") or {})
-    log.info("online as @%s (id %s), sessions: %s, channel: %s, logs: %s, refs: %s granted",
+    users.migrate()
+    guard.seed(me["username"], me["id"], settings.admins, binding.channel_id())
+    log.info("online as @%s (id %s), sessions: %s, channel: %s, logs: %s, paid: %s",
              me["username"], me["id"], pool.count(),
-             binding.channel_id() or "not bound", settings.log_channel_id, granted)
+             binding.channel_id() or "not bound", settings.log_channel_id,
+             paid_users())
 
     if binding.channel_id():
         try:
@@ -1016,7 +1276,10 @@ async def main() -> None:
         except Exception:
             log.exception("legacy invite cleanup failed")
 
+    # stars are invoiced by this bot itself: the payment lands on its balance
+    # and comes back as successful_payment, so no second bot has to poll here
     poller = asyncio.create_task(poll_loop())
+    billing_task = asyncio.create_task(billing.cloudtips_loop(api, http))
     watch_task = asyncio.create_task(watcher.loop())
     stop = asyncio.Event()
 
@@ -1037,6 +1300,7 @@ async def main() -> None:
         for task in GATE2_TASKS.values():
             task.cancel()
         poller.cancel()
+        billing_task.cancel()
         watcher.stop()
         watch_task.cancel()
         watcher._save()

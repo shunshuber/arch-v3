@@ -32,6 +32,7 @@ class Settings:
     channel_link: str
     log_channel_id: int
     run_deadline: int
+    cloudtips_layout: str
 
 
 def _load() -> Settings:
@@ -68,6 +69,7 @@ def _load() -> Settings:
         channel_link=os.getenv("CHANNEL_LINK", "https://t.me/+XKoOdo2v3igyNTli").strip(),
         log_channel_id=log_channel,
         run_deadline=deadline,
+        cloudtips_layout=os.getenv("CLOUDTIPS_LAYOUT", "a5139821").strip(),
     )
 
 
