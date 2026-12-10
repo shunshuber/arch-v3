@@ -66,6 +66,8 @@ AWAIT_NOTE: set[int] = set()
 AWAIT_DAYS: dict[int, str] = {}
 # chat_id -> admin action awaiting an id or a broadcast text
 AWAIT_ADMIN: dict[int, str] = {}
+# new_user_id -> referrer_id from /start payload
+PENDING_REF: dict[int, int] = {}
 # user_id -> task watching a freshly issued invite
 GATE_TASKS: dict[int, asyncio.Task] = {}
 # the second, mandatory channel has its own invites and watchers
@@ -691,11 +693,21 @@ async def handle_message(msg: dict) -> None:
         await billing.stars_paid(api, http, msg, payment)
         return
 
+    if text.startswith("/start"):
+        parts = text.split(maxsplit=1)
+        if len(parts) == 2:
+            ref = referrals.parse_ref(parts[1])
+            if ref and ref != user_id:
+                PENDING_REF[user_id] = ref
+
     if user_id not in settings.admins and not captcha.is_verified(user_id):
         await show_captcha(chat_id, user_id)
         return
 
+    fresh = user_id not in users.all_ids()
     users.touch(user_id)
+    if fresh:
+        await apply_referral(user_id)
 
     if not await permitted(user_id):
         await show_gate(chat_id)
@@ -851,6 +863,24 @@ async def bind_channel(chat_id: int, title: str) -> None:
                            text=ui.channel_bound(title, chat_id), parse_mode="HTML")
         except Exception:
             log.exception("binding notice failed for %s", admin)
+
+
+async def apply_referral(new_user_id: int) -> None:
+    ref = PENDING_REF.pop(new_user_id, None)
+    if not ref:
+        return
+    if not referrals.bind(new_user_id, ref):
+        return
+    days = referrals.collect_rewards(ref, lambda uid, d, method="referral": subs.extend(uid, d, method=method))
+    if days:
+        log.info("referral reward applied: ref=%s new=%s days=%s", ref, new_user_id, days)
+        if http is not None:
+            try:
+                await api.call(http, "sendMessage", chat_id=ref,
+                               text=ui.referral_reward_caption(days, referrals.stats(ref)["count"]),
+                               parse_mode="HTML")
+            except Exception:
+                log.debug("referral reward notice failed for %s", ref)
 
 
 async def handle_channel_post(post: dict) -> None:
@@ -1023,6 +1053,7 @@ async def captcha_callback(cb: dict, chat_id: int, user_id: int,
         if fresh:
             events.new_user(user_id,
                             str((cb.get("from") or {}).get("username") or ""))
+            await apply_referral(user_id)
         if subs.active(user_id):
             await show_menu(chat_id, message_id)
         else:
@@ -1166,6 +1197,22 @@ async def handle_callback(cb: dict) -> None:
                    ui.PROFILE_BUTTONS)
         return
 
+    if data == "menu:ref":
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        days = referrals.collect_rewards(user_id, lambda uid, d, method="referral": subs.extend(uid, d, method=method))
+        if days and http is not None:
+            try:
+                await api.call(http, "sendMessage", chat_id=user_id,
+                               text=ui.referral_reward_caption(days, referrals.stats(user_id)["count"]),
+                               parse_mode="HTML")
+            except Exception:
+                pass
+        st = referrals.stats(user_id)
+        link = referrals.link(BOT_USERNAME or "bot", user_id)
+        await edit(ui.referral_caption(link, st["count"], st["left_to_next"]),
+                   ui.REF_BUTTONS)
+        return
+
     if data == "menu:start":
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
         await edit(ui.target_caption(), ui.TARGET_BUTTONS)
@@ -1302,7 +1349,9 @@ async def main() -> None:
     acquire_instance_lock()
     http = ClientSession(timeout=ClientTimeout(total=POLL_TIMEOUT + 30))
 
+    global BOT_USERNAME
     me = await api.call(http, "getMe")
+    BOT_USERNAME = str(me.get("username") or "")
     events.bind(api, http)
     await events.resolve()
     users.migrate()

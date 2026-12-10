@@ -280,8 +280,33 @@ def profile_caption(user_id: int, label: str, channels: str = "") -> str:
 
 
 PROFILE_BUTTONS: tuple[Row, ...] = (
+    (("🤝 Рефералка", "menu:ref", None),),
     (("← Назад", "menu:home", None),),
 )
+
+REF_BUTTONS: tuple[Row, ...] = (
+    (("← Назад", "menu:profile", None),),
+)
+
+
+def referral_caption(link: str, count: int, left: int) -> str:
+    body = (
+        "<blockquote>⛄️ <b>Рефералка</b></blockquote>\n\n"
+        f"<b>Ваша ссылка:</b>\n<code>{escape(link)}</code>\n\n"
+        f"<b>Приглашено:</b> {count}\n"
+        f"<b>До награды:</b> {left} чел.\n\n"
+        "За каждые <b>10</b> приглашённых — <b>+1 день</b> подписки."
+    )
+    return sanitize(body, limit=1024)
+
+
+def referral_reward_caption(days: int, total: int) -> str:
+    body = (
+        f"<b>Реферальная награда</b>\n\n"
+        f"За приглашения начислено: <b>+{days} дн.</b>\n"
+        f"Всего приглашено: <b>{total}</b>"
+    )
+    return sanitize(f"<blockquote>⛄️ {body}</blockquote>", limit=1024)
 
 
 def grant_caption(user_id: int, label: str) -> str:
