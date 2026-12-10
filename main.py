@@ -1181,11 +1181,6 @@ async def handle_callback(cb: dict) -> None:
         await billing_callback(cb, data, chat_id, user_id, message_id, edit)
         return
 
-    if not subs.active(user_id):
-        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
-        await show_paywall(chat_id, user_id, message_id)
-        return
-
     if data == "menu:profile":
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
         channels = (
@@ -1211,6 +1206,11 @@ async def handle_callback(cb: dict) -> None:
         link = referrals.link(BOT_USERNAME or "bot", user_id)
         await edit(ui.referral_caption(link, st["count"], st["left_to_next"]),
                    ui.REF_BUTTONS)
+        return
+
+    if not subs.active(user_id):
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        await show_paywall(chat_id, user_id, message_id)
         return
 
     if data == "menu:start":
