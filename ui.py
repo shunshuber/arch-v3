@@ -35,10 +35,7 @@ TARGET_BUTTONS: tuple[Row, ...] = (
         ("Группа", "rep:group", None),
     ),
     (("Сообщение", "rep:message", None),),
-    (
-        ("🌐 Web", "rep:web", None),
-        ("🇪🇺 DSA", "rep:dsa", None),
-    ),
+    (("🌐 Web", "rep:web", None),),
     (("← Назад", "menu:home", None),),
 )
 
@@ -98,7 +95,6 @@ TARGET_LABELS: dict[str, str] = {
     "group": "Группа",
     "message": "Сообщение",
     "web": "Web (support)",
-    "dsa": "DSA (EU)",
 }
 
 STUBS: dict[str, str] = {}
@@ -559,7 +555,6 @@ TARGET_PROMPTS: dict[str, str] = {
     "group": "Отправьте ссылку на группу:",
     "message": "Отправьте ссылку на сообщение:",
     "web": "Отправьте ссылку/юзернейм цели для Web-жалобы:",
-    "dsa": "Отправьте ссылку/юзернейм цели для DSA-жалобы:",
 }
 
 

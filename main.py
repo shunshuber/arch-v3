@@ -26,7 +26,6 @@ import captcha
 import cashier
 import gate as gating
 import cooldowns
-import dsareport
 import events
 import guard
 import monitor as monitoring
@@ -912,7 +911,7 @@ async def run_job(chat_id: int, target: str, kind: str, reason: str,
             return
         cooldowns.hit(chat_id, kind)
 
-    is_external = kind in ("web", "dsa")
+    is_external = kind == "web"
 
     total = 3 if is_external else pool.count()
     if not is_external and total == 0:
@@ -954,15 +953,6 @@ async def run_job(chat_id: int, target: str, kind: str, reason: str,
         if kind == "web":
             result = await webreport.run(target, reason, note, attempts=total)
             state["done"] = total
-        elif kind == "dsa":
-            res = await dsareport.dsa_report(target, reason, note)
-            result = {"total": res.get("total", 1), "ok": res.get("ok", 0),
-                      "failed": res.get("fail", 0), "errors": [],
-                      "entries": res.get("details", [])}
-            for e in result["entries"]:
-                if not e.get("ok") and e.get("err"):
-                    result["errors"].append(f"{e.get('name','dsa')}: {e['err']}")
-            state["done"] = 1
         else:
             async with session_lock:
                 result = await report.run(pool, target, kind, reason, note, on_step)
