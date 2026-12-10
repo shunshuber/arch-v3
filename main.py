@@ -29,7 +29,6 @@ import cooldowns
 import events
 import guard
 import monitor as monitoring
-import webreport
 import report
 import subs
 import ui
@@ -911,10 +910,8 @@ async def run_job(chat_id: int, target: str, kind: str, reason: str,
             return
         cooldowns.hit(chat_id, kind)
 
-    is_external = kind == "web"
-
-    total = 3 if is_external else pool.count()
-    if not is_external and total == 0:
+    total = pool.count()
+    if total == 0:
         log.warning("report skipped for chat %s: empty session pool", chat_id)
         events.report_failed(chat_id, target, "пул сессий пуст")
         await api.call(http, "sendMessage", chat_id=chat_id,
@@ -950,13 +947,9 @@ async def run_job(chat_id: int, target: str, kind: str, reason: str,
 
     anim = asyncio.create_task(animate())
     try:
-        if kind == "web":
-            result = await webreport.run(target, reason, note, attempts=total)
-            state["done"] = total
-        else:
-            async with session_lock:
-                result = await report.run(pool, target, kind, reason, note, on_step)
-                await start_monitor(chat_id, target, kind)
+        async with session_lock:
+            result = await report.run(pool, target, kind, reason, note, on_step)
+            await start_monitor(chat_id, target, kind)
     finally:
         state["finished"] = True
         anim.cancel()
