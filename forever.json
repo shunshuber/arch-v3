@@ -1,13 +1,18 @@
 {
- "source": "arch-v3-bot-main/subs.json (records with forever=true)",
+ "source": "arch-v3-bot-main/subs.json — forever=true, plus dated grants past any real term",
  "users": [
   {"id": 1323841139, "username": "caxanaverno"},
   {"id": 5963898831, "username": ""},
   {"id": 6783917438, "username": "KitiShow0_Dev"},
   {"id": 7218310441, "username": "ckurit"},
+  {"id": 8325273558, "username": "Wowk753", "until": "2054-04-01"},
   {"id": 8394631079, "username": "anodoxx"},
+  {"id": 8612893320, "username": "otexet", "until": "2045-06-17"},
+  {"id": 8813226008, "username": "vulpenn", "until": "2054-07-07"},
   {"id": 8858928318, "username": "mlfilosov"},
+  {"id": 8864452428, "username": "peradw", "until": "2054-04-01"},
   {"id": 8905108383, "username": "piskazaur"},
-  {"id": 9166744145, "username": "orion208"}
+  {"id": 9166744145, "username": "orion208"},
+  {"id": 9203838258, "username": "vetlovw", "until": "2057-05-09"}
  ]
 }
