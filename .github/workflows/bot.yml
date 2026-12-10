@@ -85,6 +85,7 @@ jobs:
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
           ADMIN_IDS: ${{ secrets.ADMIN_IDS }}
           CASHIER_TOKEN: ${{ secrets.CASHIER_TOKEN }}
+          CAPMONSTER_KEY: ${{ secrets.CAPMONSTER_KEY }}
           RUN_DEADLINE: "20700"
         run: python main.py
 

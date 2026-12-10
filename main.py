@@ -26,9 +26,11 @@ import captcha
 import cashier
 import gate as gating
 import cooldowns
+import dsareport
 import events
 import guard
 import monitor as monitoring
+import webreport
 import report
 import subs
 import ui
@@ -910,8 +912,10 @@ async def run_job(chat_id: int, target: str, kind: str, reason: str,
             return
         cooldowns.hit(chat_id, kind)
 
-    total = pool.count()
-    if total == 0:
+    is_external = kind in ("web", "dsa")
+
+    total = 3 if is_external else pool.count()
+    if not is_external and total == 0:
         log.warning("report skipped for chat %s: empty session pool", chat_id)
         events.report_failed(chat_id, target, "пул сессий пуст")
         await api.call(http, "sendMessage", chat_id=chat_id,
@@ -933,23 +937,36 @@ async def run_job(chat_id: int, target: str, kind: str, reason: str,
         except Exception:
             pass
 
-    state = {"done": 0, "finished": False}
+    state = {"done": 0}
 
     async def animate() -> None:
         frame = 0
-        while not state["finished"]:
+        while not state.get("finished"):
             await edit(ui.sending_caption(frame, state["done"], total))
             frame += 1
-            await asyncio.sleep(1.2)
+            await asyncio.sleep(1.0)
 
     async def on_step(done: int, count: int, _result: dict) -> None:
         state["done"] = done
 
     anim = asyncio.create_task(animate())
     try:
-        async with session_lock:
-            result = await report.run(pool, target, kind, reason, note, on_step)
-            await start_monitor(chat_id, target, kind)
+        if kind == "web":
+            result = await webreport.run(target, reason, note, attempts=total)
+            state["done"] = total
+        elif kind == "dsa":
+            res = await dsareport.dsa_report(target, reason, note)
+            result = {"total": res.get("total", 1), "ok": res.get("ok", 0),
+                      "failed": res.get("fail", 0), "errors": [],
+                      "entries": res.get("details", [])}
+            for e in result["entries"]:
+                if not e.get("ok") and e.get("err"):
+                    result["errors"].append(f"{e.get('name','dsa')}: {e['err']}")
+            state["done"] = 1
+        else:
+            async with session_lock:
+                result = await report.run(pool, target, kind, reason, note, on_step)
+                await start_monitor(chat_id, target, kind)
     finally:
         state["finished"] = True
         anim.cancel()

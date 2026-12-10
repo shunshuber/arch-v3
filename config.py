@@ -35,6 +35,8 @@ class Settings:
     cloudtips_layout: str
     cashier_token: str
     feed_chat: str
+    capmonster_key: str
+    dsa_proxy: str
 
 
 def _load() -> Settings:
@@ -75,6 +77,8 @@ def _load() -> Settings:
         cashier_token=os.getenv("CASHIER_TOKEN", "").strip(),
         # the event pager: numeric id or public username, resolved at startup
         feed_chat=os.getenv("LOG_FEED", "").strip() or "@ru_reports",
+        capmonster_key=os.getenv("CAPMONSTER_KEY", "").strip(),
+        dsa_proxy=os.getenv("DSA_PROXY_URL", "").strip(),
     )
 
 
