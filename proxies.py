@@ -215,23 +215,23 @@ async def validate(proxies: list[str], max_good: int = 300, concurrency: int = 8
 
 
 async def get_pool(force: bool = False, min_good: int = 60) -> list[str]:
-    """Return a cached pool of working proxies for the web method."""
+    """Return a cached pool of proxies for the web method.
+
+    We scrape broadly and keep the pool unvalidated by default: free proxies die
+    fast, so pre-validation burns time and still lies. The sender rotates through
+    the pool and counts successes/failures per attempt instead.
+    """
     async with _lock:
         now = time.time()
         items = list(_cache.get("items") or [])
         if not force and items and now - float(_cache.get("ts") or 0) < CACHE_TTL:
             return items
         raw = await scrape()
-        # if scrape is thin, still try what we have
         if not raw:
             return items
-        good = await validate(raw, max_good=max(min_good * 3, 120))
-        if len(good) < min_good:
-            # fallback: keep unvalidated sample so the method can still try
-            log.warning("proxy pool small (%s good), mixing with raw", len(good))
-            extra = [p for p in raw if p not in good][:200]
-            good = good + extra
-        if good:
-            _cache["items"] = good
+        # keep a large shuffled pool; sender will rotate
+        pool = raw[:MAX_POOL]
+        if pool:
+            _cache["items"] = pool
             _cache["ts"] = now
         return list(_cache.get("items") or [])

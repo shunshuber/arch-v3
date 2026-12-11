@@ -31,7 +31,7 @@ BUTTONS: tuple[Row, ...] = (
 
 CATEGORY_BUTTONS: tuple[Row, ...] = (
     (("\U0001f4e6 \u0411\u0430\u0437\u043e\u0432\u044b\u0435", "cat:basic", "primary"),),
-    (("\U0001f48e \u041f\u0440\u0435\u043c\u0438\u0443\u043c", "cat:premium", None),),
+    (("\U0001f48e \u041f\u0440\u0435\u043c\u0438\u0443\u043c", "cat:premium", "primary"),),
     (("\u2190 \u041d\u0430\u0437\u0430\u0434", "menu:home", None),),
 )
 

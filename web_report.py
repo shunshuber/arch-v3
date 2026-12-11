@@ -152,7 +152,11 @@ async def run(
     attempts = max(1, min(int(attempts or DEFAULT_ATTEMPTS), MAX_ATTEMPTS))
     started = time.time()
 
-    proxy_pool = await proxies.get_pool()
+    try:
+        proxy_pool = await proxies.get_pool()
+    except Exception:
+        log.exception("proxy pool fetch failed")
+        proxy_pool = []
     if not proxy_pool:
         log.warning("web report: no proxies available, running direct")
         proxy_pool = [None]  # type: ignore[list-item]

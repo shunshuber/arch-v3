@@ -958,6 +958,19 @@ async def run_job(chat_id: int, target: str, kind: str, reason: str,
                   note: str = "") -> None:
     if http is None:
         return
+    try:
+        await _run_job(chat_id, target, kind, reason, note)
+    except Exception:
+        log.exception("job failed: chat=%s kind=%s target=%r", chat_id, kind, target)
+        try:
+            await api.call(http, "sendMessage", chat_id=chat_id,
+                           text="⚠️ Ошибка при выполнении. Попробуйте позже.", parse_mode="HTML")
+        except Exception:
+            pass
+
+
+async def _run_job(chat_id: int, target: str, kind: str, reason: str,
+                   note: str = "") -> None:
     if kind != "web":
         kind = report.kind_for_target(kind, target)
 

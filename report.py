@@ -99,10 +99,11 @@ def kind_for_target(kind: str, target: str) -> str:
     resolve_peer() rejects "username/123" outright, so passing such a target to
     the peer-reporting API yields UsernameInvalid instead of doing any work.
     """
-    if kind != "message":
-        _, separator, tail = normalise(target).partition("/")
-        if separator and tail.isdigit():
-            return "message"
+    if kind in ("message", "web"):
+        return kind
+    _, separator, tail = normalise(target).partition("/")
+    if separator and tail.isdigit():
+        return "message"
     return kind
 
 
