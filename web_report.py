@@ -18,9 +18,10 @@ import proxies
 log = logging.getLogger("web_report")
 
 SUPPORT_URL = "https://telegram.org/support"
-DEFAULT_ATTEMPTS = 60
+DEFAULT_ATTEMPTS = 40
 MAX_ATTEMPTS = 120
-CONCURRENCY = 20
+CONCURRENCY = 15
+REQUEST_TIMEOUT = 15
 
 CODES = [
     "495", "499", "812", "900", "901", "902", "903", "904", "905", "906", "908", "909",
@@ -129,7 +130,7 @@ async def _send_one(
             data=payload,
             headers=headers,
             proxy=proxy,
-            timeout=aiohttp.ClientTimeout(total=25),
+            timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
             allow_redirects=True,
         ) as resp:
             body = await resp.text(errors="ignore")
@@ -157,19 +158,43 @@ async def run(
     except Exception:
         log.exception("proxy pool fetch failed")
         proxy_pool = []
-    if not proxy_pool:
+    # keep None out of the main pool; use it only as last resort
+    live = [p for p in proxy_pool if p]
+    if not live:
         log.warning("web report: no proxies available, running direct")
-        proxy_pool = [None]  # type: ignore[list-item]
+        live = []
 
     results: list[dict] = []
     sem = asyncio.Semaphore(CONCURRENCY)
     connector = aiohttp.TCPConnector(ssl=False, limit=CONCURRENCY)
+    cursor = 0
+
+    def next_proxy() -> str | None:
+        nonlocal cursor
+        if not live:
+            return None
+        p = live[cursor % len(live)]
+        cursor += 1
+        return p
 
     async with aiohttp.ClientSession(connector=connector) as session:
         async def one(i: int) -> None:
             async with sem:
-                proxy = proxy_pool[i % len(proxy_pool)] if proxy_pool else None
+                proxy = next_proxy()
                 ok, err = await _send_one(session, proxy, target, reason, note, i)
+                # one retry on proxy/connect/timeout failure with a different proxy
+                if not ok and live:
+                    err_l = (err or "").lower()
+                    if any(x in err_l for x in ("proxy", "timeout", "connect", "disconnect", "reset", "refused")):
+                        proxy2 = next_proxy()
+                        if proxy2 != proxy:
+                            ok2, err2 = await _send_one(session, proxy2, target, reason, note, i)
+                            if ok2 or not err:
+                                ok, err = ok2, err2
+                if not ok and proxy is not None and not live:
+                    # should not happen, but keep safe
+                    ok, err = await _send_one(session, None, target, reason, note, i)
+
                 entry = {"name": f"web-{i+1}", "ok": ok, "error": err if not ok else ""}
                 results.append(entry)
                 if on_step:
@@ -188,5 +213,5 @@ async def run(
         "total": len(results),
         "entries": results,
         "elapsed": round(time.time() - started, 1),
-        "proxies": len([p for p in proxy_pool if p]),
+        "proxies": len(live),
     }

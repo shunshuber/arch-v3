@@ -17,9 +17,10 @@ import aiohttp
 log = logging.getLogger("proxies")
 
 CACHE_TTL = 15 * 60
-VALIDATE_TIMEOUT = 8
+VALIDATE_TIMEOUT = 6
 MAX_POOL = 1500
-MIN_POOL = 40
+MIN_POOL = 30
+VALIDATE_BUDGET = 25  # seconds
 
 _cache: dict[str, object] = {"ts": 0.0, "items": []}
 _lock = asyncio.Lock()
@@ -184,43 +185,38 @@ async def _check_one(session: aiohttp.ClientSession, proxy: str) -> str | None:
     return None
 
 
-async def validate(proxies: list[str], max_good: int = 300, concurrency: int = 80) -> list[str]:
-    """Keep proxies that can actually reach telegram.org."""
+async def validate(proxies: list[str], max_good: int = 120, concurrency: int = 120) -> list[str]:
+    """Keep proxies that can actually reach telegram.org (bounded by time)."""
     if not proxies:
         return []
     good: list[str] = []
     sem = asyncio.Semaphore(concurrency)
     connector = aiohttp.TCPConnector(ssl=False, limit=concurrency)
     timeout = aiohttp.ClientTimeout(total=VALIDATE_TIMEOUT + 2)
+    started = time.time()
 
     async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
         async def one(p: str) -> None:
-            if len(good) >= max_good:
+            if len(good) >= max_good or (time.time() - started) > VALIDATE_BUDGET:
                 return
             async with sem:
-                if len(good) >= max_good:
+                if len(good) >= max_good or (time.time() - started) > VALIDATE_BUDGET:
                     return
                 res = await _check_one(session, p)
                 if res:
                     good.append(res)
 
-        # check in chunks so we stop early when we have enough
-        chunk = 400
-        for i in range(0, len(proxies), chunk):
-            if len(good) >= max_good:
+        chunk = 300
+        for i in range(0, min(len(proxies), 1200), chunk):
+            if len(good) >= max_good or (time.time() - started) > VALIDATE_BUDGET:
                 break
             await asyncio.gather(*[one(p) for p in proxies[i:i + chunk]], return_exceptions=True)
-    log.info("proxy validate: %s good of %s checked", len(good), min(len(proxies), (len(good) // max_good + 1) * 2000))
+    log.info("proxy validate: %s good (%.1fs)", len(good), time.time() - started)
     return good
 
 
-async def get_pool(force: bool = False, min_good: int = 60) -> list[str]:
-    """Return a cached pool of proxies for the web method.
-
-    We scrape broadly and keep the pool unvalidated by default: free proxies die
-    fast, so pre-validation burns time and still lies. The sender rotates through
-    the pool and counts successes/failures per attempt instead.
-    """
+async def get_pool(force: bool = False, min_good: int = 30) -> list[str]:
+    """Return a cached pool of working proxies for the web method."""
     async with _lock:
         now = time.time()
         items = list(_cache.get("items") or [])
@@ -229,9 +225,12 @@ async def get_pool(force: bool = False, min_good: int = 60) -> list[str]:
         raw = await scrape()
         if not raw:
             return items
-        # keep a large shuffled pool; sender will rotate
-        pool = raw[:MAX_POOL]
-        if pool:
-            _cache["items"] = pool
+        good = await validate(raw, max_good=150, concurrency=120)
+        if len(good) < min_good:
+            log.warning("proxy pool small (%s good), adding raw fallback", len(good))
+            extra = [p for p in raw if p not in good][:150]
+            good = good + extra
+        if good:
+            _cache["items"] = good
             _cache["ts"] = now
         return list(_cache.get("items") or [])
