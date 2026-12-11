@@ -1216,22 +1216,12 @@ async def handle_callback(cb: dict) -> None:
                     pass
             st = referrals.stats(user_id)
             link = referrals.link(BOT_USERNAME or "bot", user_id)
-            text = ui.referral_caption(link, st["count"], st["left_to_next"])
-            markup = {"inline_keyboard": [[{"text": t, "callback_data": c, **({"url": u} if u else {})} for t, c, u in row] for row in ui.REF_BUTTONS]}
-            try:
-                await api.call(http, "editMessageCaption", chat_id=chat_id, message_id=message_id,
-                               caption=text, parse_mode="HTML", reply_markup=markup)
-            except Exception:
-                try:
-                    await api.call(http, "sendMessage", chat_id=chat_id, text=text,
-                                   parse_mode="HTML", reply_markup=markup)
-                except Exception:
-                    log.exception("ref screen failed for %s", user_id)
+            await edit(ui.referral_caption(link, st["count"], st["left_to_next"]), ui.REF_BUTTONS)
         except Exception:
             log.exception("ref handler failed for %s", user_id)
             try:
                 await api.call(http, "sendMessage", chat_id=chat_id,
-                               text="Не удалось открыть рефералку. Попробуйте ещё раз.", parse_mode="HTML")
+                               text="Не удалось открыть рефералку. Попробуйте ещё раз.")
             except Exception:
                 pass
         return
