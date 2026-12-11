@@ -19,8 +19,8 @@ log = logging.getLogger("web_report")
 
 SUPPORT_URL = "https://telegram.org/support"
 DEFAULT_ATTEMPTS = 40
-MAX_ATTEMPTS = 120
-CONCURRENCY = 15
+MAX_ATTEMPTS = 300
+CONCURRENCY = 25
 REQUEST_TIMEOUT = 15
 
 CODES = [
@@ -150,7 +150,6 @@ async def run(
     attempts: int = DEFAULT_ATTEMPTS,
     on_step: Callable[[int, int, dict], Awaitable[None]] | None = None,
 ) -> dict:
-    attempts = max(1, min(int(attempts or DEFAULT_ATTEMPTS), MAX_ATTEMPTS))
     started = time.time()
 
     try:
@@ -158,11 +157,19 @@ async def run(
     except Exception:
         log.exception("proxy pool fetch failed")
         proxy_pool = []
-    # keep None out of the main pool; use it only as last resort
     live = [p for p in proxy_pool if p]
+
+    # send through every working proxy once
     if not live:
-        log.warning("web report: no proxies available, running direct")
-        live = []
+        return {
+            "ok": 0,
+            "failed": 0,
+            "total": 0,
+            "entries": [{"name": "proxy-scan", "ok": False, "error": "no working proxies found"}],
+            "elapsed": round(time.time() - started, 1),
+            "proxies": 0,
+        }
+    attempts = len(live)
 
     results: list[dict] = []
     sem = asyncio.Semaphore(CONCURRENCY)
@@ -182,20 +189,16 @@ async def run(
             async with sem:
                 proxy = next_proxy()
                 ok, err = await _send_one(session, proxy, target, reason, note, i)
-                # one retry on proxy/connect/timeout failure with a different proxy
+                # one retry on transient/proxy failure with a different proxy
                 if not ok and live:
                     err_l = (err or "").lower()
-                    if any(x in err_l for x in ("proxy", "timeout", "connect", "disconnect", "reset", "refused")):
+                    if any(x in err_l for x in ("proxy", "timeout", "connect", "disconnect", "reset", "refused", "serverdisconnected")):
                         proxy2 = next_proxy()
-                        if proxy2 != proxy:
+                        if proxy2 and proxy2 != proxy:
                             ok2, err2 = await _send_one(session, proxy2, target, reason, note, i)
-                            if ok2 or not err:
+                            if ok2:
                                 ok, err = ok2, err2
-                if not ok and proxy is not None and not live:
-                    # should not happen, but keep safe
-                    ok, err = await _send_one(session, None, target, reason, note, i)
-
-                entry = {"name": f"web-{i+1}", "ok": ok, "error": err if not ok else ""}
+                entry = {"name": f"web-{i+1}", "ok": ok, "error": err if not ok else "", "proxy": proxy or "direct"}
                 results.append(entry)
                 if on_step:
                     try:

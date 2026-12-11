@@ -1014,17 +1014,19 @@ async def _run_job(chat_id: int, target: str, kind: str, reason: str,
         except Exception:
             pass
 
-    state = {"done": 0}
+    state = {"done": 0, "total": total}
 
     async def animate() -> None:
         frame = 0
         while not state.get("finished"):
-            await edit(ui.sending_caption(frame, state["done"], total))
+            await edit(ui.sending_caption(frame, state["done"], state["total"]))
             frame += 1
             await asyncio.sleep(1.0)
 
     async def on_step(done: int, count: int, _result: dict) -> None:
         state["done"] = done
+        if count:
+            state["total"] = count
 
     anim = asyncio.create_task(animate())
     try:

@@ -17,10 +17,11 @@ import aiohttp
 log = logging.getLogger("proxies")
 
 CACHE_TTL = 15 * 60
-VALIDATE_TIMEOUT = 6
-MAX_POOL = 1500
-MIN_POOL = 30
-VALIDATE_BUDGET = 25  # seconds
+VALIDATE_TIMEOUT = 8
+MAX_POOL = 2000
+MIN_POOL = 20
+VALIDATE_BUDGET = 35  # seconds
+VALIDATE_MAX_GOOD = 200
 
 _cache: dict[str, object] = {"ts": 0.0, "items": []}
 _lock = asyncio.Lock()
@@ -69,6 +70,35 @@ SOURCES: list[tuple[str, str]] = [
     ("text", "https://rootjazz.com/proxies/proxies.txt"),
     ("text", "https://raw.githubusercontent.com/officialputuid/KangProxy/KangProxy/http/http.txt"),
     ("text", "https://raw.githubusercontent.com/officialputuid/KangProxy/KangProxy/https/https.txt"),
+    # HTML lists (ip:port extracted by regex)
+    ("text", "https://free-proxy-list.net/"),
+    ("text", "https://www.sslproxies.org/"),
+    ("text", "https://www.us-proxy.org/"),
+    ("text", "https://freeproxylist.cc/servers"),
+    ("text", "https://www.proxy-list.download/api/v2/get?l=en&t=http"),
+    ("text", "https://www.proxy-list.download/api/v2/get?l=en&t=https"),
+    ("text", "https://api.openproxylist.xyz/http.txt"),
+    ("text", "https://multiproxy.org/txt_all/proxy.txt"),
+    ("text", "https://raw.githubusercontent.com/Anonym0usWork1221/Free-Proxies/main/proxy_files/http_proxies.txt"),
+    ("text", "https://raw.githubusercontent.com/Anonym0usWork1221/Free-Proxies/main/proxy_files/https_proxies.txt"),
+    ("text", "https://raw.githubusercontent.com/zevtyardt/proxy-list/main/http.txt"),
+    ("text", "https://raw.githubusercontent.com/saschazesiger/Free-Proxies/master/proxies/http.txt"),
+    ("text", "https://raw.githubusercontent.com/rdavydov/proxy-list/main/proxies/http.txt"),
+    ("text", "https://raw.githubusercontent.com/rdavydov/proxy-list/main/proxies_anonymous/http.txt"),
+    ("text", "https://raw.githubusercontent.com/proxy4parsing/proxy-list/main/http.txt"),
+    ("text", "https://raw.githubusercontent.com/caliwyr/Free-Proxy-List/main/HTTP.txt"),
+    ("text", "https://raw.githubusercontent.com/caliwyr/Free-Proxy-List/main/HTTPS.txt"),
+    ("text", "https://raw.githubusercontent.com/ShiftyTR/Proxy-List/master/http.txt"),
+    ("text", "https://raw.githubusercontent.com/ShiftyTR/Proxy-List/master/https.txt"),
+    ("text", "https://raw.githubusercontent.com/Volodichev/proxy-list/main/http.txt"),
+    ("text", "https://raw.githubusercontent.com/SevenworksDev/proxy-list/main/proxies/http.txt"),
+    ("text", "https://raw.githubusercontent.com/SevenworksDev/proxy-list/main/proxies/https.txt"),
+    ("text", "https://raw.githubusercontent.com/Vann-Dev/proxy-list/main/proxies/http.txt"),
+    ("text", "https://raw.githubusercontent.com/Vann-Dev/proxy-list/main/proxies/https.txt"),
+    ("text", "https://raw.githubusercontent.com/zloi-user/hideip.me/main/http.txt"),
+    ("text", "https://raw.githubusercontent.com/zloi-user/hideip.me/main/https.txt"),
+    ("text", "https://proxylist.icu/proxy/1"),
+    ("text", "https://proxylist.icu/proxy/2"),
 ]
 
 _IPPORT = re.compile(r"(?P<ip>(?:\d{1,3}\.){3}\d{1,3}):(?P<port>\d{2,5})")
@@ -169,16 +199,17 @@ async def scrape(limit: int = MAX_POOL) -> list[str]:
 
 
 async def _check_one(session: aiohttp.ClientSession, proxy: str) -> str | None:
-    # lightweight check: can reach telegram.org support page
+    # probe: must actually reach telegram support page through proxy
     try:
         async with session.get(
-            "https://telegram.org/support",
+            "https://telegram.org/support?setln=ru",
             proxy=proxy,
             timeout=aiohttp.ClientTimeout(total=VALIDATE_TIMEOUT),
             allow_redirects=True,
+            headers={"User-Agent": "Mozilla/5.0"},
         ) as resp:
-            if resp.status < 500:
-                await resp.read()
+            body = await resp.text(errors="ignore")
+            if resp.status == 200 and ("telegram" in body.lower() or "support" in body.lower()):
                 return proxy
     except Exception:
         return None
@@ -215,7 +246,7 @@ async def validate(proxies: list[str], max_good: int = 120, concurrency: int = 1
     return good
 
 
-async def get_pool(force: bool = False, min_good: int = 30) -> list[str]:
+async def get_pool(force: bool = False, min_good: int = 20) -> list[str]:
     """Return a cached pool of working proxies for the web method."""
     async with _lock:
         now = time.time()
@@ -225,12 +256,12 @@ async def get_pool(force: bool = False, min_good: int = 30) -> list[str]:
         raw = await scrape()
         if not raw:
             return items
-        good = await validate(raw, max_good=150, concurrency=120)
-        if len(good) < min_good:
-            log.warning("proxy pool small (%s good), adding raw fallback", len(good))
-            extra = [p for p in raw if p not in good][:150]
-            good = good + extra
+        good = await validate(raw, max_good=VALIDATE_MAX_GOOD, concurrency=150)
+        # only working proxies; no raw fallback (raw fallback was causing 1/60)
+        if not good:
+            log.warning("proxy validation found 0 working proxies")
         if good:
+            random.shuffle(good)
             _cache["items"] = good
             _cache["ts"] = now
         return list(_cache.get("items") or [])
