@@ -29,6 +29,7 @@ import cooldowns
 import events
 import guard
 import monitor as monitoring
+import referrals
 import report
 import subs
 import ui
