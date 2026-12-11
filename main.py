@@ -28,6 +28,7 @@ import gate as gating
 import cooldowns
 import events
 import guard
+import lave
 import monitor as monitoring
 import referrals
 import report
@@ -216,14 +217,14 @@ async def show_paywall(chat_id: int, user_id: int,
                        message_id: int | None = None) -> None:
     _, label = subs.status(user_id)
     await paint(chat_id, message_id, ui.sub_caption(label, paywall=True),
-                ui.sub_method_buttons(billing.card_enabled(), paywall=True))
+                ui.sub_method_buttons(billing.card_enabled(), lave.enabled(), paywall=True))
 
 
 async def show_subscription(chat_id: int, user_id: int,
                             message_id: int | None = None) -> None:
     _, label = subs.status(user_id)
     await paint(chat_id, message_id, ui.sub_caption(label),
-                ui.sub_method_buttons(billing.card_enabled()))
+                ui.sub_method_buttons(billing.card_enabled(), lave.enabled()))
 
 
 async def show_captcha(chat_id: int, user_id: int, message_id: int | None = None,
@@ -243,9 +244,13 @@ def plan_buttons(method: str, user_id: int):
         pl = subs.plan(key)
         if method == "xtr":
             price = f"{subs.stars_price(key)} ⭐"
-        else:
+        elif method == "ct":
             # the card sum carries the user's kopecks, show it exactly
             price = f"{billing.card_amount(user_id, key):.2f} ₽"
+        elif method == "crypto":
+            price = f"{subs.rub_price(key)} ₽"
+        else:
+            price = f"{subs.rub_price(key)} ₽"
         items.append((key, pl["label"], price))
     return ui.sub_plan_buttons(method, tuple(items))
 
@@ -279,6 +284,16 @@ async def start_payment(chat_id: int, user_id: int, method: str, key: str) -> st
                               ui.card_pay_caption(pl["label"], invoice["amount"]),
                               ui.card_pay_buttons(invoice["url"]))
         return "card_sent"
+    if method == "crypto":
+        if not lave.enabled():
+            return "crypto_down"
+        invoice = await lave.create_invoice(user_id, key, http)
+        if not invoice:
+            return "crypto_down"
+        await api.send_prompt(http, chat_id,
+                              ui.crypto_pay_caption(pl["label"], invoice["amount"], invoice["rub"]),
+                              ui.crypto_pay_buttons(invoice["url"]))
+        return "crypto_sent"
     return "no_plan"
 
 
@@ -297,6 +312,19 @@ async def billing_callback(cb: dict, data: str, chat_id: int, user_id: int,
             paid = await billing.card_check(api, http, user_id)
         except Exception:
             log.exception("payment check failed")
+            paid = False
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"],
+                       text=ui.pay_answer("paid" if paid else "not_found"),
+                       show_alert=not paid)
+        if paid:
+            await show_menu(chat_id, message_id)
+        return
+
+    if data == "sub:check_crypto":
+        try:
+            paid = await lave.check_user(api, http, user_id)
+        except Exception:
+            log.exception("crypto payment check failed")
             paid = False
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"],
                        text=ui.pay_answer("paid" if paid else "not_found"),
@@ -1240,7 +1268,7 @@ async def handle_callback(cb: dict) -> None:
 
     if data == "menu:start":
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
-        await edit(ui.target_caption(), ui.TARGET_BUTTONS)
+        await edit(ui.categories_caption(), ui.CATEGORY_BUTTONS)
         return
 
     if data == "menu:home":
@@ -1251,6 +1279,11 @@ async def handle_callback(cb: dict) -> None:
     if data == "cat:basic":
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
         await edit(ui.target_caption(), ui.TARGET_BUTTONS)
+        return
+
+    if data == "cat:premium":
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        await edit(ui.premium_empty_caption(), ui.PREMIUM_BUTTONS)
         return
 
     if data == "menu:targets":
@@ -1401,6 +1434,7 @@ async def main() -> None:
     # so nothing here has to poll the second token beyond the shared session
     poller = asyncio.create_task(poll_loop())
     billing_task = asyncio.create_task(billing.cloudtips_loop(api, http))
+    lave_task = asyncio.create_task(lave.loop(api, http))
     watch_task = asyncio.create_task(watcher.loop())
     stop = asyncio.Event()
 
@@ -1422,6 +1456,7 @@ async def main() -> None:
             task.cancel()
         poller.cancel()
         billing_task.cancel()
+        lave_task.cancel()
         till_pre.cancel()
         till_grant.cancel()
         watcher.stop()

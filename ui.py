@@ -11,9 +11,13 @@ WELCOME = "<blockquote>⛄️ Добро пожаловать! Меню:</blockq
 
 TARGETS = "<blockquote>⛄️ <b>Обычный:</b></blockquote>"
 
+
+CATEGORIES = "<blockquote>📂 <b>Категории методов</b></blockquote>\n\nВыберите категорию:"
+PREMIUM_EMPTY = "<blockquote>💎 <b>Премиум</b></blockquote>\n\nВ этой категории пока нет доступных методов."
 SUB_METHOD_LABELS: dict[str, str] = {
     "xtr": "⭐ Telegram Stars",
     "ct": "💳 Карта РФ / СБП",
+    "crypto": "💎 Криптовалюта",
 }
 
 BUTTONS: tuple[Row, ...] = (
@@ -22,6 +26,17 @@ BUTTONS: tuple[Row, ...] = (
         ("💳 Подписка", "menu:subscription", None),
         ("👤 Профиль", "menu:profile", None),
     ),
+)
+
+
+CATEGORY_BUTTONS: tuple[Row, ...] = (
+    (("\U0001f4e6 \u0411\u0430\u0437\u043e\u0432\u044b\u0435", "cat:basic", "primary"),),
+    (("\U0001f48e \u041f\u0440\u0435\u043c\u0438\u0443\u043c", "cat:premium", None),),
+    (("\u2190 \u041d\u0430\u0437\u0430\u0434", "menu:home", None),),
+)
+
+PREMIUM_BUTTONS: tuple[Row, ...] = (
+    (("\u2190 \u041d\u0430\u0437\u0430\u0434", "menu:start", None),),
 )
 
 # kinds map one-to-one onto what the internal API can actually receive
@@ -35,7 +50,7 @@ TARGET_BUTTONS: tuple[Row, ...] = (
         ("Группа", "rep:group", None),
     ),
     (("Сообщение", "rep:message", None),),
-    (("← Назад", "menu:home", None),),
+    (("← Назад", "menu:start", None),),
 )
 
 REASONS = "<blockquote>⛄ <b>Выберите причину обращения:</b></blockquote>"
@@ -107,6 +122,8 @@ PAY_ANSWERS: dict[str, str] = {
     "not_found": "Оплата пока не найдена.",
     "stars_link": "Счёт открыт в боте оплаты.",
     "stars_down": "Оплата звёздами временно недоступна.",
+    "crypto_sent": "Ссылка на оплату отправлена.",
+    "crypto_down": "Оплата криптовалютой временно недоступна.",
 }
 
 
@@ -116,6 +133,12 @@ def menu_caption() -> str:
 
 def target_caption() -> str:
     return sanitize(TARGETS, limit=1024)
+
+def categories_caption() -> str:
+    return sanitize(CATEGORIES, limit=1024)
+
+def premium_empty_caption() -> str:
+    return sanitize(PREMIUM_EMPTY, limit=1024)
 
 
 def sub_caption(label: str, paywall: bool = False) -> str:
@@ -128,12 +151,14 @@ def sub_caption(label: str, paywall: bool = False) -> str:
     return sanitize(head + body, limit=1024)
 
 
-def sub_method_buttons(card: bool, paywall: bool = False) -> tuple[Row, ...]:
+def sub_method_buttons(card: bool, crypto: bool = False, paywall: bool = False) -> tuple[Row, ...]:
     rows: list[Row] = [
         (("⭐ Telegram Stars", "sub:pm:xtr", "primary"),),
     ]
     if card:
         rows.append((("💳 Карта РФ / СБП", "sub:pm:ct", "primary"),))
+    if crypto:
+        rows.append((("💎 Криптовалюта", "sub:pm:crypto", "primary"),))
     if not paywall:
         rows.append((("← Назад", "menu:home", None),))
     return tuple(rows)
@@ -200,6 +225,25 @@ def stars_pay_caption(label: str, stars: int) -> str:
 def stars_pay_buttons(url: str, stars: int) -> tuple[Row, ...]:
     return (
         ((f"⭐ Оплатить {stars} ⭐", url, None),),
+        (("← К способам", "sub:shop", None),),
+    )
+
+
+def crypto_pay_caption(label: str, usd: float, rub: int) -> str:
+    return sanitize(
+        f"<blockquote>💎 <b>Оплата криптовалютой</b></blockquote>\n\n"
+        f"<b>План:</b> {escape(label)}\n"
+        f"<b>К оплате:</b> ${usd:.2f} (≈{rub} ₽)\n\n"
+        "Откройте ссылку и оплатите. "
+        "После оплаты нажмите «Проверить оплату».",
+        limit=1024,
+    )
+
+
+def crypto_pay_buttons(url: str) -> tuple[Row, ...]:
+    return (
+        (("💎 Оплатить", url, None),),
+        (("🔄 Проверить оплату", "sub:check_crypto", None),),
         (("← К способам", "sub:shop", None),),
     )
 

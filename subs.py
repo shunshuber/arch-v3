@@ -22,17 +22,19 @@ SUBS_FILE = settings.root / "subs.json"
 LEDGER_FILE = settings.root / "payments.jsonl"
 FOREVER_FILE = settings.root / "forever.json"
 
-# price ladder: usd is the anchor, stars and rubles derive from it
+# plans: fixed RUB prices; crypto is converted from RUB at current rate
 PLANS: dict[str, dict] = {
-    "d1": {"label": "1 день", "days": 1, "usd": 0.50},
-    "d7": {"label": "7 дней", "days": 7, "usd": 2.00},
-    "d30": {"label": "30 дней", "days": 30, "usd": 5.00},
-    "d90": {"label": "90 дней", "days": 90, "usd": 9.00},
+    "d1":      {"label": "1 день",    "days": 1,  "rub": 50,  "usd": 0.50},
+    "d7":      {"label": "7 дней",    "days": 7,  "rub": 200, "usd": 2.00},
+    "d30":     {"label": "30 дней",   "days": 30, "rub": 500, "usd": 5.00},
+    "d90":     {"label": "90 дней",   "days": 90, "rub": 900, "usd": 9.00},
+    "premium": {"label": "Премиум",   "days": 30, "rub": 400, "usd": 4.00},
+    "forever": {"label": "Навсегда",  "days": 0,  "rub": 700, "usd": 7.00, "forever": True},
 }
-ORDER: tuple[str, ...] = ("d1", "d7", "d30", "d90")
+ORDER: tuple[str, ...] = ("d1", "d7", "d30", "d90", "premium", "forever")
 
 STAR_PER_USD = 100      # stars per dollar
-RUB_PER_USD = 100       # rubles per dollar
+RUB_PER_USD = 100       # fallback anchor
 
 _ANCHORS = ((1, PLANS["d1"]["usd"]), (7, PLANS["d7"]["usd"]),
             (30, PLANS["d30"]["usd"]), (90, PLANS["d90"]["usd"]))
@@ -68,7 +70,11 @@ def stars_price(key: str) -> int:
 
 def rub_price(key: str) -> int:
     pl = plan(key)
-    return int(round(pl["usd"] * RUB_PER_USD)) if pl else 0
+    if not pl:
+        return 0
+    if "rub" in pl:
+        return int(pl["rub"])
+    return int(round(pl["usd"] * RUB_PER_USD))
 
 
 def load() -> dict:
@@ -130,16 +136,21 @@ def activate(user_id: int, key: str, method: str, amount: float,
     data = load()
     rec = data.setdefault(str(user_id), {})
     now = time.time()
-    base = max(float(rec.get("until") or 0), now)
-    rec["until"] = base + pl["days"] * 86400
+    if pl.get("forever") or int(pl.get("days") or 0) <= 0:
+        rec["forever"] = True
+        rec["until"] = float(rec.get("until") or 0)
+    else:
+        rec.pop("forever", None)
+        base = max(float(rec.get("until") or 0), now)
+        rec["until"] = base + pl["days"] * 86400
     rec["plan"] = key
     rec["updated"] = now
     _save(data)
     _ledger(user_id, key, method, amount, currency)
     events.paid(user_id, pl["label"], method, amount, currency)
     log.info("subscription: uid=%s plan=%s via %s until=%s",
-             user_id, key, method, datetime.fromtimestamp(rec["until"]))
-    return rec["until"]
+             user_id, key, method, rec.get("until"))
+    return float(rec.get("until") or 0)
 
 
 def extend(user_id: int, days: int, method: str = "grant") -> float:
