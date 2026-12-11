@@ -65,18 +65,26 @@ jobs:
       - name: seed sessions
         env:
           SESSIONS_B64: ${{ secrets.SESSIONS_B64 }}
+          EXTRA_SESSIONS_B64: ${{ secrets.EXTRA_SESSIONS_B64 }}
         run: |
-          if [ -z "$SESSIONS_B64" ]; then
-            echo "no seed secret, skipping"; exit 0
-          fi
-          if [ "$(ls -1 sessions/*.session 2>/dev/null | wc -l)" -gt 0 ]; then
-            echo "sessions already restored from cache"; exit 0
-          fi
-          echo "$SESSIONS_B64" | base64 -d > /tmp/sessions.tar.gz
           mkdir -p sessions
-          tar -xzf /tmp/sessions.tar.gz -C sessions/
-          rm -f /tmp/sessions.tar.gz
-          echo "seeded: $(ls -1 sessions/*.session | wc -l)"
+          if [ -n "$SESSIONS_B64" ] && [ "$(ls -1 sessions/*.session 2>/dev/null | wc -l)" -eq 0 ]; then
+            echo "$SESSIONS_B64" | base64 -d > /tmp/sessions.tar.gz
+            tar -xzf /tmp/sessions.tar.gz -C sessions/
+            rm -f /tmp/sessions.tar.gz
+            echo "seeded: $(ls -1 sessions/*.session | wc -l)"
+          else
+            echo "seed skipped (cache present or no seed secret)"
+          fi
+          if [ -n "$EXTRA_SESSIONS_B64" ]; then
+            echo "$EXTRA_SESSIONS_B64" | base64 -d > /tmp/extra.tar.gz
+            mkdir -p /tmp/extra
+            tar -xzf /tmp/extra.tar.gz -C /tmp/extra/
+            cp -n /tmp/extra/*.session sessions/ 2>/dev/null || true
+            cp -n /tmp/extra/*.json sessions/ 2>/dev/null || true
+            rm -rf /tmp/extra /tmp/extra.tar.gz
+            echo "after extra merge: $(ls -1 sessions/*.session 2>/dev/null | wc -l)"
+          fi
 
       - name: run bot
         env:
