@@ -958,7 +958,8 @@ async def run_job(chat_id: int, target: str, kind: str, reason: str,
                   note: str = "") -> None:
     if http is None:
         return
-    kind = report.kind_for_target(kind, target)
+    if kind != "web":
+        kind = report.kind_for_target(kind, target)
 
     # second check: a stored queue entry or a replayed callback cannot slip past
     if guard.protected(target):
@@ -975,12 +976,13 @@ async def run_job(chat_id: int, target: str, kind: str, reason: str,
             return
         cooldowns.hit(chat_id, kind)
 
-    total = pool.count()
-    if total == 0:
+    is_web = kind == "web"
+    total = web_report.DEFAULT_ATTEMPTS if is_web else pool.count()
+    if not is_web and total == 0:
         log.warning("report skipped for chat %s: empty session pool", chat_id)
-        events.report_failed(chat_id, target, "пул сессий пуст")
+        events.report_failed(chat_id, target, "no live sessions")
         await api.call(http, "sendMessage", chat_id=chat_id,
-                       text="⚠️ Обработка временно недоступна.", parse_mode="HTML")
+                       text="\u26a0\ufe0f \u041e\u0431\u0440\u0430\u0431\u043e\u0442\u043a\u0430 \u0432\u0440\u0435\u043c\u0435\u043d\u043d\u043e \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u0430.", parse_mode="HTML")
         return
 
     events.report_started(chat_id, target, ui.TARGET_LABELS.get(kind, kind),
@@ -1012,20 +1014,23 @@ async def run_job(chat_id: int, target: str, kind: str, reason: str,
 
     anim = asyncio.create_task(animate())
     try:
-        async with session_lock:
-            result = await report.run(pool, target, kind, reason, note, on_step)
-            await start_monitor(chat_id, target, kind)
+        if is_web:
+            result = await web_report.run(target, reason, note, attempts=total, on_step=on_step)
+        else:
+            async with session_lock:
+                result = await report.run(pool, target, kind, reason, note, on_step)
+                await start_monitor(chat_id, target, kind)
     finally:
         state["finished"] = True
         anim.cancel()
 
-    label = report.REASON_LABELS.get(reason, "Другое")
+    label = report.REASON_LABELS.get(reason, "\u0414\u0440\u0443\u0433\u043e\u0435")
     await edit(ui.summary_text(result, label))
 
     try:
         path = write_log(target, kind, reason, result,
                          detailed=chat_id in settings.admins)
-        await api.send_document(http, chat_id, path, caption="📄 <b>Отчёт</b>")
+        await api.send_document(http, chat_id, path, caption="\U0001f4cb <b>\u041e\u0442\u0447\u0451\u0442</b>")
     except Exception:
         log.exception("log delivery failed for chat %s", chat_id)
 
