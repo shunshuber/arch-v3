@@ -792,12 +792,6 @@ async def handle_message(msg: dict) -> None:
         await bind_channel(forward["id"], forward.get("title") or str(forward["id"]))
         return
 
-    # the gate covers using the bot; operator tooling above stays reachable so
-    # the admin can still bind the channel and seed sessions
-    if not subs.active(user_id):
-        await show_paywall(chat_id, user_id)
-        return
-
     if text.startswith("/start"):
         WAITING.pop(chat_id, None)
         QUEUED.pop(chat_id, None)
@@ -810,6 +804,18 @@ async def handle_message(msg: dict) -> None:
             log.exception("menu delivery failed for chat %s", chat_id)
             await api.call(http, "sendMessage",
                            chat_id=chat_id, text=ui.menu_caption(), parse_mode="HTML")
+        return
+
+    # report flow requires an active subscription; menu/profile/subscription stay open
+    if not subs.active(user_id):
+        if chat_id in AWAIT_DAYS:
+            await days_received(chat_id, user_id, text)
+            return
+        WAITING.pop(chat_id, None)
+        QUEUED.pop(chat_id, None)
+        READY.pop(chat_id, None)
+        AWAIT_NOTE.discard(chat_id)
+        await show_paywall(chat_id, user_id)
         return
 
     if chat_id in AWAIT_NOTE:
@@ -1181,6 +1187,11 @@ async def handle_callback(cb: dict) -> None:
         await billing_callback(cb, data, chat_id, user_id, message_id, edit)
         return
 
+    if data == "menu:home":
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        await edit(ui.menu_caption(), ui.BUTTONS)
+        return
+
     if data == "menu:profile":
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
         channels = (
@@ -1194,29 +1205,43 @@ async def handle_callback(cb: dict) -> None:
 
     if data == "menu:ref":
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
-        days = referrals.collect_rewards(user_id, lambda uid, d, method="referral": subs.extend(uid, d, method=method))
-        if days and http is not None:
+        try:
+            days = referrals.collect_rewards(user_id, lambda uid, d, method="referral": subs.extend(uid, d, method=method))
+            if days and http is not None:
+                try:
+                    await api.call(http, "sendMessage", chat_id=user_id,
+                                   text=ui.referral_reward_caption(days, referrals.stats(user_id)["count"]),
+                                   parse_mode="HTML")
+                except Exception:
+                    pass
+            st = referrals.stats(user_id)
+            link = referrals.link(BOT_USERNAME or "bot", user_id)
+            text = ui.referral_caption(link, st["count"], st["left_to_next"])
+            markup = {"inline_keyboard": [[{"text": t, "callback_data": c, **({"url": u} if u else {})} for t, c, u in row] for row in ui.REF_BUTTONS]}
             try:
-                await api.call(http, "sendMessage", chat_id=user_id,
-                               text=ui.referral_reward_caption(days, referrals.stats(user_id)["count"]),
-                               parse_mode="HTML")
+                await api.call(http, "editMessageCaption", chat_id=chat_id, message_id=message_id,
+                               caption=text, parse_mode="HTML", reply_markup=markup)
+            except Exception:
+                try:
+                    await api.call(http, "sendMessage", chat_id=chat_id, text=text,
+                                   parse_mode="HTML", reply_markup=markup)
+                except Exception:
+                    log.exception("ref screen failed for %s", user_id)
+        except Exception:
+            log.exception("ref handler failed for %s", user_id)
+            try:
+                await api.call(http, "sendMessage", chat_id=chat_id,
+                               text="Не удалось открыть рефералку. Попробуйте ещё раз.", parse_mode="HTML")
             except Exception:
                 pass
-        st = referrals.stats(user_id)
-        link = referrals.link(BOT_USERNAME or "bot", user_id)
-        text = ui.referral_caption(link, st["count"], st["left_to_next"])
-        markup = {"inline_keyboard": [[{"text": t, "callback_data": c, **({"url": u} if u else {})} for t, c, u in row] for row in ui.REF_BUTTONS]}
-        try:
-            await api.call(http, "editMessageCaption", chat_id=chat_id, message_id=message_id,
-                           caption=text, parse_mode="HTML", reply_markup=markup)
-        except Exception:
-            try:
-                await api.call(http, "sendMessage", chat_id=chat_id, text=text,
-                               parse_mode="HTML", reply_markup=markup)
-            except Exception:
-                log.exception("ref screen failed for %s", user_id)
         return
 
+    if data == "menu:subscription":
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        await show_subscription(chat_id, user_id, message_id)
+        return
+
+    # report actions require an active subscription
     if not subs.active(user_id):
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
         await show_paywall(chat_id, user_id, message_id)
@@ -1225,11 +1250,6 @@ async def handle_callback(cb: dict) -> None:
     if data == "menu:start":
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
         await edit(ui.target_caption(), ui.TARGET_BUTTONS)
-        return
-
-    if data == "menu:subscription":
-        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
-        await show_subscription(chat_id, user_id, message_id)
         return
 
     if data == "menu:home":
