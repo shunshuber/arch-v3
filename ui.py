@@ -13,7 +13,7 @@ TARGETS = "<blockquote>⛄️ <b>Обычный:</b></blockquote>"
 
 
 CATEGORIES = "<blockquote>📂 <b>Категории методов</b></blockquote>\n\nВыберите категорию:"
-PREMIUM_EMPTY = "<blockquote>💎 <b>Премиум</b></blockquote>\n\nВ этой категории пока нет доступных методов."
+PREMIUM_EMPTY = "<blockquote>\U0001f48e <b>\u041f\u0440\u0435\u043c\u0438\u0443\u043c</b></blockquote>\n\n\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u043c\u0435\u0442\u043e\u0434:"
 SUB_METHOD_LABELS: dict[str, str] = {
     "xtr": "⭐ Telegram Stars",
     "ct": "💳 Карта РФ / СБП",
@@ -36,6 +36,7 @@ CATEGORY_BUTTONS: tuple[Row, ...] = (
 )
 
 PREMIUM_BUTTONS: tuple[Row, ...] = (
+    (("\U0001f310 Web", "rep:web", "primary"),),
     (("\u2190 \u041d\u0430\u0437\u0430\u0434", "menu:start", None),),
 )
 
@@ -108,6 +109,7 @@ TARGET_LABELS: dict[str, str] = {
     "channel": "Канал",
     "group": "Группа",
     "message": "Сообщение",
+    "web": "Web",
 }
 
 STUBS: dict[str, str] = {}
