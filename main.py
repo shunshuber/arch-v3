@@ -35,6 +35,7 @@ import report
 import subs
 import ui
 import users
+import web_report
 from botapi import BotAPI
 from config import settings
 from lexicon import sanitize, scan
