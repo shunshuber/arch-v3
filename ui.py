@@ -18,6 +18,7 @@ SUB_METHOD_LABELS: dict[str, str] = {
     "xtr": "⭐ Telegram Stars",
     "ct": "💳 Карта РФ / СБП",
     "crypto": "💎 Криптовалюта",
+    "nft": "🖼 NFT",
 }
 
 BUTTONS: tuple[Row, ...] = (
@@ -126,6 +127,7 @@ PAY_ANSWERS: dict[str, str] = {
     "stars_down": "Оплата звёздами временно недоступна.",
     "crypto_sent": "Ссылка на оплату отправлена.",
     "crypto_down": "Оплата криптовалютой временно недоступна.",
+    "nft_sent": "Напишите @fecuker в личные сообщения.",
 }
 
 
@@ -161,6 +163,7 @@ def sub_method_buttons(card: bool, crypto: bool = False, paywall: bool = False) 
         rows.append((("💳 Карта РФ / СБП", "sub:pm:ct", "primary"),))
     if crypto:
         rows.append((("💎 Криптовалюта", "sub:pm:crypto", "primary"),))
+    rows.append((("🖼 NFT", "sub:pm:nft", "primary"),))
     if not paywall:
         rows.append((("← Назад", "menu:home", None),))
     return tuple(rows)
@@ -246,6 +249,25 @@ def crypto_pay_buttons(url: str) -> tuple[Row, ...]:
     return (
         (("💎 Оплатить", url, None),),
         (("🔄 Проверить оплату", "sub:check_crypto", None),),
+        (("← К способам", "sub:shop", None),),
+    )
+
+
+def nft_pay_caption(label: str, rub: int) -> str:
+    return sanitize(
+        f"<blockquote>🖼 <b>Оплата NFT</b></blockquote>\n\n"
+        f"<b>Тариф:</b> {escape(label)}\n"
+        f"<b>Сумма:</b> {rub} ₽\n\n"
+        "Напишите @fecuker в личные сообщения. "
+        "Он согласует условия и выдаст доступ "
+        "после оплаты.",
+        limit=1024,
+    )
+
+
+def nft_pay_buttons() -> tuple[Row, ...]:
+    return (
+        (("✉️ Написать @fecuker", "https://t.me/fecuker", None),),
         (("← К способам", "sub:shop", None),),
     )
 
