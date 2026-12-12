@@ -249,7 +249,7 @@ def plan_buttons(method: str, user_id: int):
         elif method == "ct":
             # the card sum carries the user's kopecks, show it exactly
             price = f"{billing.card_amount(user_id, key):.2f} ₽"
-        elif method in ("crypto", "nft"):
+        elif method == "crypto":
             price = f"{subs.rub_price(key)} ₽"
         else:
             price = f"{subs.rub_price(key)} ₽"
@@ -296,11 +296,6 @@ async def start_payment(chat_id: int, user_id: int, method: str, key: str) -> st
                               ui.crypto_pay_caption(pl["label"], invoice["amount"], invoice["rub"]),
                               ui.crypto_pay_buttons(invoice["url"]))
         return "crypto_sent"
-    if method == "nft":
-        await api.send_prompt(http, chat_id,
-                              ui.nft_pay_caption(pl["label"], subs.rub_price(key)),
-                              ui.nft_pay_buttons())
-        return "nft_sent"
     return "no_plan"
 
 
@@ -345,6 +340,10 @@ async def billing_callback(cb: dict, data: str, chat_id: int, user_id: int,
         if method not in ui.SUB_METHOD_LABELS:
             return
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        if method == "nft":
+            # NFT has no fixed term: the contact settles it directly
+            await edit(ui.nft_caption(), ui.nft_pay_buttons())
+            return
         await edit(ui.sub_method_caption(method), plan_buttons(method, user_id))
         return
 

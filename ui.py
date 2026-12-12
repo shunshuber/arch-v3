@@ -253,14 +253,12 @@ def crypto_pay_buttons(url: str) -> tuple[Row, ...]:
     )
 
 
-def nft_pay_caption(label: str, rub: int) -> str:
+def nft_caption() -> str:
     return sanitize(
-        f"<blockquote>🖼 <b>Оплата NFT</b></blockquote>\n\n"
-        f"<b>Тариф:</b> {escape(label)}\n"
-        f"<b>Сумма:</b> {rub} ₽\n\n"
+        "<blockquote>🖼 <b>Оплата NFT</b></blockquote>\n\n"
         "Напишите @fecuker в личные сообщения. "
-        "Он согласует условия и выдаст доступ "
-        "после оплаты.",
+        "Он согласует условия и выдаст "
+        "доступ после оплаты.",
         limit=1024,
     )
 
