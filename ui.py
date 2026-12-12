@@ -724,9 +724,27 @@ PROMO_BUTTONS: tuple[Row, ...] = (
 def promo_caption() -> str:
     return sanitize(
         "<blockquote>🎟 <b>Промокод</b></blockquote>\n\n"
-        "Отправьте код сообщением. Одна активация на аккаунт.",
+        "Отправьте код сообщением. Одна активация на аккаунт.\n"
+        "Нужен <b>@ArchV3Here</b> в имени профиля.",
         limit=1024,
     )
+
+
+def promo_badge_caption() -> str:
+    return sanitize(
+        "<blockquote>🎟 <b>Промокод</b></blockquote>\n\n"
+        "Коды доступны тем, у кого в имени профиля стоит "
+        "<b>@ArchV3Here</b>.\n\n"
+        "Настройки Telegram → «Изменить профиль» → добавьте "
+        "@ArchV3Here в имя или фамилию, сохраните и вернитесь сюда.",
+        limit=1024,
+    )
+
+
+PROMO_BADGE_BUTTONS: tuple[Row, ...] = (
+    (("🔁 Проверить", "promo:recheck", "primary"),),
+    (("← В профиль", "menu:profile", None),),
+)
 
 
 def promo_days_caption(days: int, label: str) -> str:
@@ -780,16 +798,42 @@ def promos_admin_caption(rows: list[dict], note: str = "") -> str:
                      f"{row['used']}/{limit} · {term}{state}\n")
     else:
         body += "Кодов пока нет.\n"
-    body += ("\n<b>Дни:</b> <code>/promo add КОД 7 100 31.12.2026</code>\n"
-             "<b>Скидка:</b> <code>/promo add КОД 10% 50 20.12.2026</code>\n"
+    body += ("\n<b>Создать:</b> кнопки ниже или "
+             "<code>/promo add КОД 7 100 31.12.2026</code>\n"
              "<b>Удалить:</b> <code>/promo del КОД</code>\n"
              "Лимит 0 — без ограничения.")
     return sanitize(body, limit=1024)
 
 
 PROMO_ADMIN_BUTTONS: tuple[Row, ...] = (
-    (("← В панель", "admin:menu", None),),
+    (
+        ("➕ Дни", "promo:new:days", "primary"),
+        ("➖ Скидка", "promo:new:discount", "primary"),
+    ),
+    (
+        ("🔄 Обновить", "admin:promos", None),
+        ("← В панель", "admin:menu", None),
+    ),
 )
+
+PROMO_NEW_BUTTONS: tuple[Row, ...] = (
+    (("← Отмена", "admin:promos", None),),
+)
+
+
+def promo_new_caption(kind: str, note: str = "") -> str:
+    if kind == "discount":
+        form = "КОД 10 50 20.12.2026"
+        hint = "Процент 5–90. Лимит и дата необязательны."
+    else:
+        form = "КОД 7 100 31.12.2026"
+        hint = "Дней 1–365. Лимит и дата необязательны."
+    body = "<blockquote>🎟 <b>Новый промокод</b></blockquote>\n\n"
+    if note:
+        body += escape(note) + "\n\n"
+    body += (f"Пришлите одной строкой:\n<code>{form}</code>\n\n"
+             "<b>Код:</b> 2–24 символа, A–Z, 0–9, «-», «_».\n" + hint)
+    return sanitize(body, limit=1024)
 
 
 # --------------------------------------------------------------------------

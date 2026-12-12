@@ -75,6 +75,8 @@ AWAIT_DAYS: dict[int, str] = {}
 # chats waiting for a promo code or a new template text
 AWAIT_PROMO: set[int] = set()
 AWAIT_TEMPLATE: set[int] = set()
+# admin chat -> "days" | "discount" while the promo form is open
+AWAIT_PROMO_NEW: dict[int, str] = {}
 # chat_id -> admin action awaiting an id or a broadcast text
 AWAIT_ADMIN: dict[int, str] = {}
 # new_user_id -> referrer_id from /start payload
@@ -204,6 +206,22 @@ METHOD_LABELS: dict[str, str] = {
     "grant": "Выдача",
     "migrate": "Перенос",
 }
+
+
+BADGE = "@archv3here"
+
+
+def has_badge(user: dict) -> bool:
+    """The mention lives in the profile name: usernames cannot carry '@'."""
+    for field in ("first_name", "last_name", "username"):
+        value = str(user.get(field) or "").lower().replace(" ", "")
+        if BADGE in value or BADGE.lstrip("@") in value:
+            return True
+    return False
+
+
+def badge_ok(user_id: int, user: dict) -> bool:
+    return user_id in settings.admins or has_badge(user)
 
 
 def promo_discount(user_id: int) -> str:
@@ -786,8 +804,15 @@ async def admin_input(chat_id: int, text: str) -> None:
                    parse_mode="HTML")
 
 
-async def promo_received(chat_id: int, user_id: int, text: str) -> None:
+async def promo_received(chat_id: int, user_id: int, text: str,
+                         user: dict | None = None) -> None:
     if http is None:
+        return
+    if not badge_ok(user_id, user or {}):
+        # keep the capture: after fixing the name they can resend the code
+        AWAIT_PROMO.add(chat_id)
+        await api.send_prompt(http, chat_id, ui.promo_badge_caption(),
+                              ui.PROMO_BADGE_BUTTONS)
         return
     AWAIT_PROMO.discard(chat_id)
     result = promos.activate(user_id, text)
@@ -814,6 +839,7 @@ async def promo_received(chat_id: int, user_id: int, text: str) -> None:
 async def promo_command(chat_id: int, text: str) -> None:
     if http is None:
         return
+    AWAIT_PROMO_NEW.pop(chat_id, None)
     parts = text.split()
     action = parts[1].lower() if len(parts) > 1 else ""
     note = ""
@@ -831,13 +857,64 @@ async def promo_command(chat_id: int, text: str) -> None:
     elif action == "del" and len(parts) == 3:
         note = "Код удалён." if promos.delete(parts[2]) else "Такого кода нет."
     elif action not in ("", "list") and len(parts) == 2:
-        await promo_received(chat_id, chat_id, parts[1])
+        await promo_received(chat_id, chat_id, parts[1], {})
         return
     elif action not in ("", "list"):
         note = "Неизвестное действие."
     await api.send_prompt(http, chat_id,
                           ui.promos_admin_caption(promo_rows(), note),
                           ui.PROMO_ADMIN_BUTTONS)
+
+
+async def promo_new_input(chat_id: int, text: str) -> None:
+    if http is None:
+        return
+    kind = AWAIT_PROMO_NEW.get(chat_id) or ""
+    if kind not in ("days", "discount"):
+        return
+    parts = text.split()
+    note = ""
+    if len(parts) < 2:
+        note = "Нужно: КОД и значение."
+    else:
+        code, spec_raw = parts[0], parts[1]
+        if kind == "discount" and spec_raw.isdigit():
+            spec_raw += "%"
+        spec = promos.parse_spec(spec_raw)
+        limit = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+        raw_until = parts[3] if len(parts) > 3 else ""
+        until = promos.parse_until(raw_until)
+        if spec is None:
+            note = ("Нужны дни: 1–365." if kind == "days"
+                    else "Нужен процент: 5–90.")
+        elif spec[0] != kind:
+            note = ("Это форма дней — нужен срок в днях." if kind == "days"
+                    else "Это форма скидки — нужен процент.")
+        elif raw_until not in ("", "-", "0") and not until:
+            note = "Дата не распознана. Формат: 31.12.2026."
+        elif promos.create(code, spec[0], spec[1], limit, until):
+            AWAIT_PROMO_NEW.pop(chat_id, None)
+            rows = promo_rows()
+            row = next((item for item in rows
+                        if item["code"] == promos.normalize(code)), None)
+            if row:
+                value = (f"−{row['percent']}%" if row["type"] == "discount"
+                         else f"+{row['days']} дн.")
+                total = row["limit"] or "∞"
+                term = (f"до {row['until_date']}" if row["until_date"]
+                        else "бессрочно")
+                note = (f"Код {row['code']} создан: {value}, "
+                        f"лимит {total}, {term}.")
+            else:
+                note = f"Код {promos.normalize(code)} создан."
+            await api.send_prompt(http, chat_id,
+                                  ui.promos_admin_caption(rows, note),
+                                  ui.PROMO_ADMIN_BUTTONS)
+            return
+        else:
+            note = "Код занят или параметры неверные."
+    await api.send_prompt(http, chat_id, ui.promo_new_caption(kind, note),
+                          ui.PROMO_NEW_BUTTONS)
 
 
 async def template_received(chat_id: int, user_id: int, text: str) -> None:
@@ -865,7 +942,8 @@ async def handle_message(msg: dict) -> None:
         return
     chat = msg.get("chat") or {}
     chat_id = chat.get("id")
-    user_id = (msg.get("from") or {}).get("id") or chat_id
+    author = msg.get("from") or {}
+    user_id = author.get("id") or chat_id
     text = (msg.get("text") or msg.get("caption") or "").strip()
     log.info("rx message %s in %s: %r", msg["message_id"], chat_id, text[:80])
 
@@ -963,6 +1041,13 @@ async def handle_message(msg: dict) -> None:
                        parse_mode="HTML")
         return
 
+    if chat_id in AWAIT_PROMO_NEW:
+        if user_id in settings.admins:
+            await promo_new_input(chat_id, text)
+        else:
+            AWAIT_PROMO_NEW.pop(chat_id, None)
+        return
+
     if chat_id in AWAIT_ADMIN:
         await admin_input(chat_id, text)
         return
@@ -972,13 +1057,16 @@ async def handle_message(msg: dict) -> None:
         return
 
     if chat_id in AWAIT_PROMO:
-        await promo_received(chat_id, user_id, text)
+        await promo_received(chat_id, user_id, text, author)
         return
 
     if text.startswith("/promo"):
         parts = text.split(maxsplit=1)
         if len(parts) == 2:
-            await promo_received(chat_id, user_id, parts[1])
+            await promo_received(chat_id, user_id, parts[1], author)
+        elif not badge_ok(user_id, author):
+            await api.send_prompt(http, chat_id, ui.promo_badge_caption(),
+                                  ui.PROMO_BADGE_BUTTONS)
         else:
             AWAIT_PROMO.add(chat_id)
             await api.send_prompt(http, chat_id, ui.promo_caption(),
@@ -1004,6 +1092,7 @@ async def handle_message(msg: dict) -> None:
         AWAIT_NOTE.discard(chat_id)
         AWAIT_PROMO.discard(chat_id)
         AWAIT_TEMPLATE.discard(chat_id)
+        AWAIT_PROMO_NEW.pop(chat_id, None)
         try:
             await api.send_menu(http, chat_id, settings.banner,
                                 ui.menu_caption(), ui.BUTTONS)
@@ -1333,9 +1422,11 @@ async def handle_callback(cb: dict) -> None:
         return
     metrics.touch(user_id)
 
-    if user_id in settings.admins and data.startswith(("admin:", "adm:")):
+    if user_id in settings.admins and data.startswith(
+            ("admin:", "adm:", "promo:new:")):
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
         if data in ("admin:menu", "admin:stats"):
+            AWAIT_PROMO_NEW.pop(chat_id, None)
             await edit(ui.admin_caption(admin_stats()), ui.ADMIN_BUTTONS)
         elif data == "admin:dash":
             await edit(ui.admin_dash_caption(admin_dashboard()), ui.DASH_BUTTONS)
@@ -1356,7 +1447,15 @@ async def handle_callback(cb: dict) -> None:
             # scraping and probing can take a minute: updates must keep flowing
             asyncio.create_task(refresh_pool())
         elif data == "admin:promos":
-            await edit(ui.promos_admin_caption(promo_rows()), ui.PROMO_ADMIN_BUTTONS)
+            AWAIT_PROMO_NEW.pop(chat_id, None)
+            await edit(ui.promos_admin_caption(promo_rows()),
+                       ui.PROMO_ADMIN_BUTTONS)
+        elif data.startswith("promo:new:"):
+            kind = data.rsplit(":", 1)[1]
+            if kind not in ("days", "discount"):
+                kind = "days"
+            AWAIT_PROMO_NEW[chat_id] = kind
+            await edit(ui.promo_new_caption(kind), ui.PROMO_NEW_BUTTONS)
         elif data == "admin:monitors":
             await show_admin_monitors(chat_id, message_id)
         elif data in ("admin:grant", "admin:revoke", "admin:broadcast"):
@@ -1445,6 +1544,7 @@ async def handle_callback(cb: dict) -> None:
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
         AWAIT_PROMO.discard(chat_id)
         AWAIT_TEMPLATE.discard(chat_id)
+        AWAIT_PROMO_NEW.pop(chat_id, None)
         await edit(ui.menu_caption(), ui.BUTTONS)
         return
 
@@ -1465,8 +1565,28 @@ async def handle_callback(cb: dict) -> None:
     if data == "menu:promo":
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
         AWAIT_TEMPLATE.discard(chat_id)
+        if not badge_ok(user_id, cb.get("from") or {}):
+            await edit(ui.promo_badge_caption(), ui.PROMO_BADGE_BUTTONS)
+            return
         AWAIT_PROMO.add(chat_id)
         await edit(ui.promo_caption(), ui.PROMO_BUTTONS)
+        return
+
+    if data == "promo:recheck":
+        try:
+            profile = await api.call(http, "getChat", chat_id=user_id)
+        except Exception:
+            profile = {}
+        if badge_ok(user_id, profile if isinstance(profile, dict) else {}):
+            await api.call(http, "answerCallbackQuery",
+                           callback_query_id=cb["id"])
+            AWAIT_PROMO.add(chat_id)
+            await edit(ui.promo_caption(), ui.PROMO_BUTTONS)
+        else:
+            await api.call(http, "answerCallbackQuery",
+                           callback_query_id=cb["id"],
+                           text="В имени профиля пока нет @ArchV3Here",
+                           show_alert=True)
         return
 
     if data == "menu:notes":
