@@ -93,7 +93,7 @@ jobs:
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
           ADMIN_IDS: ${{ secrets.ADMIN_IDS }}
           CASHIER_TOKEN: ${{ secrets.CASHIER_TOKEN }}
-          LAVE_API_KEY: ${{ secrets.LAVE_API_KEY }}
+          XROCKET_API_KEY: ${{ secrets.XROCKET_API_KEY }}
           RUN_DEADLINE: "20700"
         run: python main.py
 
@@ -118,7 +118,7 @@ jobs:
           cp subs.json state/ 2>/dev/null || true
           cp payments.jsonl state/ 2>/dev/null || true
           cp ct_pending.json state/ 2>/dev/null || true
-          cp lave_pending.json state/ 2>/dev/null || true
+          cp xrocket_pending.json state/ 2>/dev/null || true
           cp stars_pending.json state/ 2>/dev/null || true
           cp stars_used.json state/ 2>/dev/null || true
           cp allowlist.json state/ 2>/dev/null || true

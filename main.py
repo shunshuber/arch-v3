@@ -28,7 +28,7 @@ import gate as gating
 import cooldowns
 import events
 import guard
-import lave
+import xrocket
 import monitor as monitoring
 import referrals
 import report
@@ -218,14 +218,14 @@ async def show_paywall(chat_id: int, user_id: int,
                        message_id: int | None = None) -> None:
     _, label = subs.status(user_id)
     await paint(chat_id, message_id, ui.sub_caption(label, paywall=True),
-                ui.sub_method_buttons(billing.card_enabled(), lave.enabled(), paywall=True))
+                ui.sub_method_buttons(billing.card_enabled(), xrocket.enabled(), paywall=True))
 
 
 async def show_subscription(chat_id: int, user_id: int,
                             message_id: int | None = None) -> None:
     _, label = subs.status(user_id)
     await paint(chat_id, message_id, ui.sub_caption(label),
-                ui.sub_method_buttons(billing.card_enabled(), lave.enabled()))
+                ui.sub_method_buttons(billing.card_enabled(), xrocket.enabled()))
 
 
 async def show_captcha(chat_id: int, user_id: int, message_id: int | None = None,
@@ -286,9 +286,9 @@ async def start_payment(chat_id: int, user_id: int, method: str, key: str) -> st
                               ui.card_pay_buttons(invoice["url"]))
         return "card_sent"
     if method == "crypto":
-        if not lave.enabled():
+        if not xrocket.enabled():
             return "crypto_down"
-        invoice = await lave.create_invoice(user_id, key, http)
+        invoice = await xrocket.create_invoice(user_id, key, http)
         if not invoice:
             return "crypto_down"
         await api.send_prompt(http, chat_id,
@@ -323,7 +323,7 @@ async def billing_callback(cb: dict, data: str, chat_id: int, user_id: int,
 
     if data == "sub:check_crypto":
         try:
-            paid = await lave.check_user(api, http, user_id)
+            paid = await xrocket.check_user(api, http, user_id)
         except Exception:
             log.exception("crypto payment check failed")
             paid = False
@@ -1458,7 +1458,7 @@ async def main() -> None:
     # so nothing here has to poll the second token beyond the shared session
     poller = asyncio.create_task(poll_loop())
     billing_task = asyncio.create_task(billing.cloudtips_loop(api, http))
-    lave_task = asyncio.create_task(lave.loop(api, http))
+    crypto_task = asyncio.create_task(xrocket.loop(api, http))
     watch_task = asyncio.create_task(watcher.loop())
     stop = asyncio.Event()
 
@@ -1480,7 +1480,7 @@ async def main() -> None:
             task.cancel()
         poller.cancel()
         billing_task.cancel()
-        lave_task.cancel()
+        crypto_task.cancel()
         till_pre.cancel()
         till_grant.cancel()
         watcher.stop()

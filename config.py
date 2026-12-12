@@ -35,7 +35,7 @@ class Settings:
     cloudtips_layout: str
     cashier_token: str
     feed_chat: str
-    lave_key: str
+    xrocket_key: str
 
 
 def _load() -> Settings:
@@ -76,7 +76,7 @@ def _load() -> Settings:
         cashier_token=os.getenv("CASHIER_TOKEN", "").strip(),
         # the event pager: numeric id or public username, resolved at startup
         feed_chat=os.getenv("LOG_FEED", "").strip() or "@ru_reports",
-        lave_key=os.getenv("LAVE_API_KEY", "").strip(),
+        xrocket_key=os.getenv("XROCKET_API_KEY", "").strip(),
     )
 
 

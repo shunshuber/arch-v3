@@ -1,7 +1,8 @@
-"""Crypto payments via Lave Pay.
+"""Crypto payments via xRocket Pay.
 
-The processor is not named in user-facing text. Amounts are charged in USD
-converted from RUB at the current exchange rate.
+The processor is not named in user-facing text. Prices live in RUB, the invoice
+is denominated in USDT at the current USD/RUB rate and is paid from the xRocket
+bot. State is polled; no webhook endpoint is exposed by the runner.
 """
 from __future__ import annotations
 
@@ -10,7 +11,6 @@ import json
 import logging
 import os
 import time
-import uuid
 from typing import Any
 
 import aiohttp
@@ -19,13 +19,15 @@ import subs
 import ui
 from config import settings
 
-log = logging.getLogger("lave")
+log = logging.getLogger("xrocket")
 
-BASE = "https://api.laveshka.io/merchant/v1"
-PENDING_FILE = settings.root / "lave_pending.json"
+BASE = "https://pay.api.xrocket.exchange"
+PENDING_FILE = settings.root / "xrocket_pending.json"
 TTL = 30 * 60
 POLL = 15
-DEAD = {"expired", "cancelled", "refunded"}
+DEAD = {"expired", "cancelled"}
+PAID = {"paid"}
+CURRENCY = "USDT"
 RATE_TTL = 600
 
 _lock = asyncio.Lock()
@@ -33,12 +35,12 @@ _rate_cache: dict[str, Any] = {"ts": 0.0, "rub_per_usd": 0.0}
 
 
 def enabled() -> bool:
-    return bool(settings.lave_key)
+    return bool(settings.xrocket_key)
 
 
 def _headers() -> dict[str, str]:
     return {
-        "X-Api-Key": settings.lave_key,
+        "Authorization": f"Bearer {settings.xrocket_key}",
         "Content-Type": "application/json",
         "Accept": "application/json",
     }
@@ -51,7 +53,7 @@ def _load() -> dict:
     except FileNotFoundError:
         return {}
     except Exception as exc:
-        log.warning("lave_pending unreadable: %s", exc)
+        log.warning("xrocket_pending unreadable: %s", exc)
         return {}
 
 
@@ -106,15 +108,24 @@ async def _api(session: aiohttp.ClientSession, method: str, path: str, **kwargs)
             method, f"{BASE}{path}", headers=_headers(),
             timeout=aiohttp.ClientTimeout(total=20), **kwargs,
         ) as resp:
-            payload = await resp.json(content_type=None)
+            try:
+                payload = await resp.json(content_type=None)
+            except Exception:
+                payload = None
             return resp.status, payload
     except Exception as exc:
-        log.error("lave api %s %s failed: %s", method, path, exc)
+        log.error("xrocket api %s %s failed: %s", method, path, exc)
         return 0, None
 
 
 def _pick_url(data: dict) -> str:
-    for key in ("pay_url", "payment_url", "invoice_url", "url", "link"):
+    links = data.get("links") or {}
+    if isinstance(links, dict):
+        for key in ("telegramBotLink", "telegramMiniAppLink", "webLink"):
+            val = links.get(key)
+            if isinstance(val, str) and val.startswith("http"):
+                return val
+    for key in ("url", "pay_url", "link"):
         val = data.get(key)
         if isinstance(val, str) and val.startswith("http"):
             return val
@@ -135,47 +146,55 @@ async def create_invoice(user_id: int, key: str, session: aiohttp.ClientSession)
         if (int(rec.get("uid") or 0) == user_id and rec.get("plan") == key
                 and rec.get("url") and now - float(rec.get("ts") or 0) < TTL
                 and str(rec.get("status") or "") == "active"):
-            return {"url": rec["url"], "amount": amount, "label": pl["label"], "rub": subs.rub_price(key)}
+            return {"url": rec["url"], "amount": amount,
+                    "label": pl["label"], "rub": subs.rub_price(key)}
 
-    order_id = f"sub-{key}-{user_id}-{int(now)}"
+    client_id = f"sub-{key}-{user_id}-{int(now)}"
     body = {
-        "amount": f"{amount:.2f}",
-        "currency": "USD",
-        "description": f"Подписка {pl['label']}",
-        "order_id": order_id,
-        "ttl": TTL,
+        "priceAmount": f"{amount:.2f}",
+        "priceCurrency": CURRENCY,
+        "description": f"\u041f\u043e\u0434\u043f\u0438\u0441\u043a\u0430 {pl['label']}",
+        "clientInvoiceId": client_id,
+        "expiresIn": TTL * 1000,
+        "numPayments": 1,
     }
-    status, payload = await _api(session, "POST", "/invoices", json=body)
-    data = ((payload or {}).get("data") or {}) if isinstance(payload, dict) else {}
-    ok = isinstance(payload, dict) and payload.get("ok") is True
+    status, payload = await _api(session, "POST", "/api/v1/invoices", json=body)
+    data = payload if isinstance(payload, dict) else {}
     inv_id = str(data.get("id") or "")
     url = _pick_url(data)
-    if not ok or not inv_id or not url:
-        log.error("lave create failed: status=%s payload=%s", status, str(payload)[:300])
+    if not (200 <= status < 300) or not inv_id or not url:
+        log.error("xrocket create failed: status=%s payload=%s", status, str(payload)[:300])
         return None
 
     for old in [k for k, rec in pending.items() if now - float(rec.get("ts") or 0) > TTL * 6]:
         pending.pop(old, None)
-    pending[inv_id] = {
-        "uid": user_id, "plan": key, "amount_usd": amount, "amount_rub": subs.rub_price(key),
-        "order_id": order_id, "url": url, "ts": now, "status": "active",
+    pending[client_id] = {
+        "uid": user_id, "plan": key, "amount_usd": amount,
+        "amount_rub": subs.rub_price(key), "invoice_id": inv_id,
+        "client_id": client_id, "url": url, "ts": now, "status": "active",
     }
     _save(pending)
-    log.info("lave invoice: uid=%s plan=%s usd=%s rub=%s id=%s", user_id, key, amount, subs.rub_price(key), inv_id)
+    log.info("xrocket invoice: uid=%s plan=%s usdt=%s rub=%s id=%s",
+             user_id, key, amount, subs.rub_price(key), inv_id)
     return {"url": url, "amount": amount, "label": pl["label"], "rub": subs.rub_price(key)}
 
 
-async def _status(inv_id: str, session: aiohttp.ClientSession) -> tuple[str, dict]:
-    status, payload = await _api(session, "GET", f"/invoices/{inv_id}")
-    data = ((payload or {}).get("data") or {}) if isinstance(payload, dict) else {}
-    if not isinstance(payload, dict) or not payload.get("ok"):
+async def _status(rec: dict, session: aiohttp.ClientSession) -> tuple[str, dict]:
+    inv_id = str(rec.get("invoice_id") or "")
+    params: dict[str, str] = {}
+    if inv_id:
+        params["invoiceId"] = inv_id
+    else:
+        params["clientInvoiceId"] = str(rec.get("client_id") or "")
+    status, payload = await _api(session, "GET", "/api/v1/invoice", params=params)
+    if not isinstance(payload, dict) or status >= 400:
         return "wait", {}
-    state = str(data.get("status") or "").lower()
-    if state == "paid":
-        return "paid", data
+    state = str(payload.get("status") or "").lower()
+    if state in PAID:
+        return "paid", payload
     if state in DEAD:
-        return "dead", data
-    return "wait", data
+        return "dead", payload
+    return "wait", payload
 
 
 async def _say(http: aiohttp.ClientSession, api, chat_id: int, text: str) -> None:
@@ -183,7 +202,7 @@ async def _say(http: aiohttp.ClientSession, api, chat_id: int, text: str) -> Non
         await api.call(http, "sendMessage", chat_id=chat_id, text=text,
                        parse_mode="HTML", disable_web_page_preview=True)
     except Exception as exc:
-        log.warning("lave notice to %s failed: %s", chat_id, exc)
+        log.warning("xrocket notice to %s failed: %s", chat_id, exc)
 
 
 def _settle(uid: int, rec: dict) -> None:
@@ -197,7 +216,7 @@ async def _paid(api, http: aiohttp.ClientSession, uid: int, rec: dict) -> None:
         return
     pl = subs.plan(str(rec.get("plan") or ""))
     _, label = subs.status(uid)
-    await _say(http, api, uid, ui.sub_paid_caption(pl["label"] if pl else "Подписка", label))
+    await _say(http, api, uid, ui.sub_paid_caption(pl["label"] if pl else "\u041f\u043e\u0434\u043f\u0438\u0441\u043a\u0430", label))
 
 
 async def check_user(api, http: aiohttp.ClientSession, user_id: int) -> bool:
@@ -208,23 +227,23 @@ async def check_user(api, http: aiohttp.ClientSession, user_id: int) -> bool:
         now = time.time()
         changed = False
         paid = False
-        for inv_id, rec in list(pending.items()):
+        for rec_id, rec in list(pending.items()):
             if int(rec.get("uid") or 0) != user_id:
                 continue
             age = now - float(rec.get("ts") or 0)
             if age > TTL:
-                pending.pop(inv_id, None)
+                pending.pop(rec_id, None)
                 changed = True
                 continue
-            state, _ = await _status(inv_id, http)
+            state, _ = await _status(rec, http)
             if state == "paid":
-                pending.pop(inv_id, None)
+                pending.pop(rec_id, None)
                 changed = True
                 _settle(user_id, rec)
                 paid = True
                 await _paid(api, http, user_id, rec)
             elif state == "dead":
-                pending.pop(inv_id, None)
+                pending.pop(rec_id, None)
                 changed = True
         if changed:
             _save(pending)
@@ -240,22 +259,22 @@ async def poll_once(api, http: aiohttp.ClientSession) -> None:
             return
         now = time.time()
         changed = False
-        for inv_id, rec in list(pending.items()):
+        for rec_id, rec in list(pending.items()):
             age = now - float(rec.get("ts") or 0)
             if age > TTL:
-                pending.pop(inv_id, None)
+                pending.pop(rec_id, None)
                 changed = True
                 continue
-            state, _ = await _status(inv_id, http)
+            state, _ = await _status(rec, http)
             if state == "paid":
                 uid = int(rec.get("uid") or 0)
-                pending.pop(inv_id, None)
+                pending.pop(rec_id, None)
                 changed = True
                 _settle(uid, rec)
                 await _paid(api, http, uid, rec)
-                log.info("lave paid: uid=%s plan=%s inv=%s", uid, rec.get("plan"), inv_id)
+                log.info("xrocket paid: uid=%s plan=%s inv=%s", uid, rec.get("plan"), rec.get("invoice_id"))
             elif state == "dead":
-                pending.pop(inv_id, None)
+                pending.pop(rec_id, None)
                 changed = True
         if changed:
             _save(pending)
@@ -264,10 +283,10 @@ async def poll_once(api, http: aiohttp.ClientSession) -> None:
 async def loop(api, http: aiohttp.ClientSession) -> None:
     if not enabled():
         return
-    log.info("lave poller: start, interval %ss", POLL)
+    log.info("xrocket poller: start, interval %ss", POLL)
     while True:
         await asyncio.sleep(POLL)
         try:
             await poll_once(api, http)
         except Exception:
-            log.exception("lave poll iteration failed")
+            log.exception("xrocket poll iteration failed")
