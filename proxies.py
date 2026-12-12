@@ -24,6 +24,7 @@ VALIDATE_BUDGET = 35  # seconds
 VALIDATE_MAX_GOOD = 200
 
 _cache: dict[str, object] = {"ts": 0.0, "items": []}
+_last: dict = {}
 _lock = asyncio.Lock()
 
 # A broad set of public sources (HTTP/HTTPS proxies). Some may fail; that's fine.
@@ -175,27 +176,57 @@ async def _fetch_source(session: aiohttp.ClientSession, kind: str, url: str) -> 
         return []
 
 
-async def scrape(limit: int = MAX_POOL) -> list[str]:
-    """Fetch proxies from all sources, dedupe, shuffle."""
+def _source_label(url: str) -> str:
+    """Short readable name for the panel: host, or repo for raw lists."""
+    from urllib.parse import urlparse
+    parsed = urlparse(url)
+    host = parsed.netloc.lower()
+    if host == "raw.githubusercontent.com":
+        parts = [part for part in parsed.path.split("/") if part]
+        return "/".join(parts[:2]) if len(parts) >= 2 else host
+    if host == "cdn.jsdelivr.net":
+        parts = [part for part in parsed.path.split("/") if part]
+        return "/".join(parts[2:4]) if len(parts) >= 4 else host
+    return host
+
+
+async def scrape_report(limit: int = MAX_POOL) -> tuple[list[str], list[dict]]:
+    """Fetch every source, dedupe, and report how many lines each gave."""
     timeout = aiohttp.ClientTimeout(total=20)
     connector = aiohttp.TCPConnector(ssl=False, limit=20)
     async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
-        results = await asyncio.gather(*[_fetch_source(session, k, u) for k, u in SOURCES], return_exceptions=True)
+        results = await asyncio.gather(
+            *[_fetch_source(session, kind, url) for kind, url in SOURCES],
+            return_exceptions=True,
+        )
     seen: set[str] = set()
     out: list[str] = []
-    for res in results:
+    counts: dict[str, int] = {}
+    for (kind, url), res in zip(SOURCES, results):
+        count = len(res) if isinstance(res, list) else 0
+        if count:
+            label = _source_label(url)
+            counts[label] = counts.get(label, 0) + count
         if isinstance(res, Exception) or not res:
             continue
-        for p in res:
-            if p in seen:
+        for proxy in res:
+            if proxy in seen:
                 continue
-            seen.add(p)
-            out.append(p)
+            seen.add(proxy)
+            out.append(proxy)
     random.shuffle(out)
     if len(out) > limit:
         out = out[:limit]
+    per_source = [{"source": name, "raw": count} for name, count in counts.items()]
+    per_source.sort(key=lambda item: item["raw"], reverse=True)
     log.info("proxy scrape: %s unique from %s sources", len(out), len(SOURCES))
-    return out
+    return out, per_source
+
+
+async def scrape(limit: int = MAX_POOL) -> list[str]:
+    """Fetch proxies from all sources, dedupe, shuffle."""
+    items, _ = await scrape_report(limit)
+    return items
 
 
 async def _check_one(session: aiohttp.ClientSession, proxy: str) -> str | None:
@@ -248,12 +279,14 @@ async def validate(proxies: list[str], max_good: int = 120, concurrency: int = 1
 
 async def get_pool(force: bool = False, min_good: int = 20) -> list[str]:
     """Return a cached pool of working proxies for the web method."""
+    global _last
     async with _lock:
         now = time.time()
         items = list(_cache.get("items") or [])
         if not force and items and now - float(_cache.get("ts") or 0) < CACHE_TTL:
             return items
-        raw = await scrape()
+        started = time.time()
+        raw, per_source = await scrape_report()
         if not raw:
             return items
         good = await validate(raw, max_good=VALIDATE_MAX_GOOD, concurrency=150)
@@ -264,4 +297,31 @@ async def get_pool(force: bool = False, min_good: int = 20) -> list[str]:
             random.shuffle(good)
             _cache["items"] = good
             _cache["ts"] = now
+        _last = {
+            "ts": now,
+            "raw": len(raw),
+            "good": len(good),
+            "elapsed": round(time.time() - started, 1),
+            "sources_tried": len(SOURCES),
+            "sources_ok": len(per_source),
+            "per_source": per_source,
+        }
         return list(_cache.get("items") or [])
+
+
+async def refresh() -> dict:
+    """Force a full scrape + validation and return the panel state."""
+    await get_pool(force=True)
+    return status()
+
+
+def status() -> dict:
+    """Everything the admin proxy panel needs, without touching the network."""
+    items = list(_cache.get("items") or [])
+    ts = float(_cache.get("ts") or 0)
+    return {
+        "pool": len(items),
+        "age": int(time.time() - ts) if ts else 0,
+        "cached": bool(ts and items),
+        "last": dict(_last),
+    }

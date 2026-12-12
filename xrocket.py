@@ -92,8 +92,9 @@ async def rub_per_usd(session: aiohttp.ClientSession) -> float:
     return 100.0
 
 
-async def usd_amount(session: aiohttp.ClientSession, key: str) -> float:
-    rub = subs.rub_price(key)
+async def usd_amount(session: aiohttp.ClientSession, key: str,
+                     rub: int | None = None) -> float:
+    rub = subs.rub_price(key) if rub is None else int(rub)
     if not rub:
         return 0.0
     rate = await rub_per_usd(session)
@@ -132,11 +133,13 @@ def _pick_url(data: dict) -> str:
     return ""
 
 
-async def create_invoice(user_id: int, key: str, session: aiohttp.ClientSession) -> dict | None:
+async def create_invoice(user_id: int, key: str, session: aiohttp.ClientSession,
+                         rub: int | None = None) -> dict | None:
     pl = subs.plan(key)
     if pl is None or not enabled():
         return None
-    amount = await usd_amount(session, key)
+    base_rub = subs.rub_price(key) if rub is None else int(rub)
+    amount = await usd_amount(session, key, base_rub)
     if amount <= 0:
         return None
 
@@ -145,9 +148,10 @@ async def create_invoice(user_id: int, key: str, session: aiohttp.ClientSession)
     for rec in pending.values():
         if (int(rec.get("uid") or 0) == user_id and rec.get("plan") == key
                 and rec.get("url") and now - float(rec.get("ts") or 0) < TTL
-                and str(rec.get("status") or "") == "active"):
+                and str(rec.get("status") or "") == "active"
+                and abs(float(rec.get("amount_usd") or 0) - amount) < 0.005):
             return {"url": rec["url"], "amount": amount,
-                    "label": pl["label"], "rub": subs.rub_price(key)}
+                    "label": pl["label"], "rub": base_rub}
 
     client_id = f"sub-{key}-{user_id}-{int(now)}"
     body = {
@@ -170,13 +174,13 @@ async def create_invoice(user_id: int, key: str, session: aiohttp.ClientSession)
         pending.pop(old, None)
     pending[client_id] = {
         "uid": user_id, "plan": key, "amount_usd": amount,
-        "amount_rub": subs.rub_price(key), "invoice_id": inv_id,
+        "amount_rub": base_rub, "invoice_id": inv_id,
         "client_id": client_id, "url": url, "ts": now, "status": "active",
     }
     _save(pending)
     log.info("xrocket invoice: uid=%s plan=%s usdt=%s rub=%s id=%s",
-             user_id, key, amount, subs.rub_price(key), inv_id)
-    return {"url": url, "amount": amount, "label": pl["label"], "rub": subs.rub_price(key)}
+             user_id, key, amount, base_rub, inv_id)
+    return {"url": url, "amount": amount, "label": pl["label"], "rub": base_rub}
 
 
 async def _status(rec: dict, session: aiohttp.ClientSession) -> tuple[str, dict]:

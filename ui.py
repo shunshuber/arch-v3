@@ -145,13 +145,16 @@ def premium_empty_caption() -> str:
     return sanitize(PREMIUM_EMPTY, limit=1024)
 
 
-def sub_caption(label: str, paywall: bool = False) -> str:
+def sub_caption(label: str, paywall: bool = False, discount: str = "") -> str:
     if paywall:
         head = ("<blockquote>⛄️ <b>Доступ закрыт</b></blockquote>\n\n"
                 "Для работы бота нужна активная подписка.")
     else:
         head = "<blockquote>⛄️ <b>Подписка</b></blockquote>"
-    body = f"\n\n<b>Статус:</b> {label}\n\nВыберите способ оплаты:"
+    body = f"\n\n<b>Статус:</b> {label}"
+    if discount:
+        body += f"\n<b>Скидка:</b> {escape(discount)}"
+    body += "\n\nВыберите способ оплаты:"
     return sanitize(head + body, limit=1024)
 
 
@@ -334,18 +337,23 @@ def card_closed() -> str:
     )
 
 
-def profile_caption(user_id: int, label: str, channels: str = "") -> str:
+def profile_caption(user_id: int, label: str, channels: str = "",
+                    discount: str = "") -> str:
     body = (
         f"<blockquote>⛄️ <b>Профиль</b></blockquote>\n\n"
         f"<b>ID:</b> <code>{user_id}</code>\n"
         f"<b>Подписка:</b> {escape(label)}"
     )
+    if discount:
+        body += f"\n<b>Скидка:</b> {escape(discount)}"
     if channels:
         body += f"\n<b>Каналы:</b> {channels}"
     return sanitize(body, limit=1024)
 
 
 PROFILE_BUTTONS: tuple[Row, ...] = (
+    (("🎟 Промокод", "menu:promo", "primary"),),
+    (("📝 Шаблоны", "menu:notes", None),),
     (("🤝 Рефералка", "menu:ref", None),),
     (("← Назад", "menu:home", None),),
 )
@@ -577,12 +585,19 @@ def admin_caption(stats: dict) -> str:
 
 ADMIN_BUTTONS: tuple[Row, ...] = (
     (("📊 Обновить", "admin:stats", "primary"),),
+    (("📈 Статистика", "admin:dash", "primary"),),
     (
         ("✅ Выдать доступ", "admin:grant", None),
         ("🚫 Забрать доступ", "admin:revoke", None),
     ),
-    (("👁 Наблюдатели", "admin:monitors", None),),
-    (("📢 Рассылка", "admin:broadcast", None),),
+    (
+        ("👁 Наблюдатели", "admin:monitors", None),
+        ("🌐 Прокси", "admin:proxies", None),
+    ),
+    (
+        ("🎟 Промокоды", "admin:promos", None),
+        ("📢 Рассылка", "admin:broadcast", None),
+    ),
     (("← Назад", "menu:home", None),),
 )
 
@@ -695,3 +710,214 @@ def cooldown_caption(kind: str, wait: int) -> str:
         f"<b>Доступен через:</b> {when}"
     )
     return sanitize(f"<blockquote>⛄️ {body}</blockquote>", limit=1024)
+
+
+# --------------------------------------------------------------------------
+# promo codes
+# --------------------------------------------------------------------------
+
+PROMO_BUTTONS: tuple[Row, ...] = (
+    (("← В профиль", "menu:profile", None),),
+)
+
+
+def promo_caption() -> str:
+    return sanitize(
+        "<blockquote>🎟 <b>Промокод</b></blockquote>\n\n"
+        "Отправьте код сообщением. Одна активация на аккаунт.",
+        limit=1024,
+    )
+
+
+def promo_days_caption(days: int, label: str) -> str:
+    return sanitize(
+        f"<blockquote>🎟 <b>Промокод активирован</b></blockquote>\n\n"
+        f"<b>Начислено:</b> +{days} дн.\n"
+        f"<b>Подписка:</b> {escape(label)}",
+        limit=1024,
+    )
+
+
+def promo_discount_caption(percent: int, until: str) -> str:
+    return sanitize(
+        f"<blockquote>🎟 <b>Промокод активирован</b></blockquote>\n\n"
+        f"<b>Скидка:</b> −{percent}%\n"
+        f"<b>Действует до:</b> {escape(until)}\n\n"
+        "Применяется к оплате картой и криптовалютой.",
+        limit=1024,
+    )
+
+
+def promo_error(status: str) -> str:
+    lines = {
+        "not_found": "Код не найден.",
+        "used": "Вы уже активировали этот код.",
+        "expired": "Срок действия кода истёк.",
+        "exhausted": "Лимит активаций исчерпан.",
+        "forever": "У вас бессрочная подписка — дни не нужны.",
+    }
+    return sanitize(
+        "<blockquote>🎟 <b>Промокод</b></blockquote>\n\n"
+        + lines.get(status, "Код не подошёл."),
+        limit=1024,
+    )
+
+
+def promos_admin_caption(rows: list[dict], note: str = "") -> str:
+    body = "<blockquote>🎟 <b>Промокоды</b></blockquote>\n\n"
+    if note:
+        body += escape(note) + "\n\n"
+    if rows:
+        for row in rows[:12]:
+            limit = row["limit"] if row["limit"] else "∞"
+            term = f"до {row['until_date']}" if row.get("until_date") else "бессрочно"
+            if row["type"] == "discount":
+                value = f"−{row['percent']}%"
+            else:
+                value = f"+{row['days']} дн."
+            state = " · истёк" if row.get("expired") else ""
+            body += (f"<code>{escape(row['code'])}</code> — {value} · "
+                     f"{row['used']}/{limit} · {term}{state}\n")
+    else:
+        body += "Кодов пока нет.\n"
+    body += ("\n<b>Дни:</b> <code>/promo add КОД 7 100 31.12.2026</code>\n"
+             "<b>Скидка:</b> <code>/promo add КОД 10% 50 20.12.2026</code>\n"
+             "<b>Удалить:</b> <code>/promo del КОД</code>\n"
+             "Лимит 0 — без ограничения.")
+    return sanitize(body, limit=1024)
+
+
+PROMO_ADMIN_BUTTONS: tuple[Row, ...] = (
+    (("← В панель", "admin:menu", None),),
+)
+
+
+# --------------------------------------------------------------------------
+# appeal templates
+# --------------------------------------------------------------------------
+
+def notes_caption(items: list[dict]) -> str:
+    body = ("<blockquote>📝 <b>Шаблоны текста</b></blockquote>\n\n"
+            "Шаблон подставляется в обращение одной кнопкой. "
+            "{target} заменяется на цель.")
+    if items:
+        body += f"\n\n<b>Сохранено:</b> {len(items)} из 10\n"
+        for index, item in enumerate(items, 1):
+            body += f"{index}. {escape(item['title'])}\n"
+    else:
+        body += "\n\nШаблонов пока нет. Добавьте первый — он появится на шаге текста."
+    return sanitize(body.rstrip(), limit=1024)
+
+
+def notes_buttons(items: list[dict]) -> tuple[Row, ...]:
+    rows: list[Row] = [
+        ((f"🗑 {sanitize(item['title'], limit=30)}", f"note:del:{index}", None),)
+        for index, item in enumerate(items)
+    ]
+    rows.append((("➕ Добавить", "note:add", "primary"),))
+    rows.append((("← В профиль", "menu:profile", None),))
+    return tuple(rows)
+
+
+def template_prompt() -> str:
+    return sanitize(
+        "<blockquote>📝 <b>Новый шаблон</b></blockquote>\n\n"
+        "Отправьте текст. {target} заменится на цель.",
+        limit=1024,
+    )
+
+
+def template_saved(total: int) -> str:
+    return sanitize(
+        f"<blockquote>📝 <b>Шаблон сохранён</b></blockquote>\n\n"
+        f"<b>Всего шаблонов:</b> {total}",
+        limit=1024,
+    )
+
+
+def template_error(reason: str) -> str:
+    lines = {
+        "empty": "Текст слишком короткий.",
+        "full": "Достигнут лимит: 10 шаблонов. Удалите лишний.",
+    }
+    return sanitize(
+        "<blockquote>📝 <b>Шаблоны</b></blockquote>\n\n"
+        + lines.get(reason, "Не удалось сохранить шаблон."),
+        limit=1024,
+    )
+
+
+def note_buttons(items: list[dict]) -> tuple[Row, ...]:
+    rows: list[Row] = [
+        ((f"📝 {sanitize(item['title'], limit=32)}", f"note:t:{index}", None),)
+        for index, item in enumerate(items)
+    ]
+    rows.append((("⏭ Без текста", "note:skip", None),))
+    return tuple(rows)
+
+
+# --------------------------------------------------------------------------
+# admin dashboard and proxy panel
+# --------------------------------------------------------------------------
+
+def admin_dash_caption(stats: dict) -> str:
+    body = (
+        "<blockquote>📈 <b>Статистика</b></blockquote>\n\n"
+        f"<b>Пользователей:</b> {stats['users']} · "
+        f"<b>С подпиской:</b> {stats['granted']}\n"
+        f"<b>Активны сегодня:</b> {stats['dau']} · "
+        f"<b>за {stats['days']} дней:</b> {stats['active']}\n"
+        f"<b>Платили:</b> {stats['payers']} · "
+        f"<b>конверсия:</b> {stats['conversion']:.1f}%\n\n"
+        f"<b>Обработки:</b> {stats['runs']} запусков\n"
+        f"<b>Успешно:</b> {stats['rate']:.1f}% "
+        f"({stats['ok']} / {stats['total']})\n"
+    )
+    if stats["money_lines"]:
+        body += "\n<b>Доход за период</b>\n" + "\n".join(stats["money_lines"]) + "\n"
+    if stats["reason_lines"]:
+        body += "\n<b>Частые причины</b>\n" + "\n".join(stats["reason_lines"])
+    return sanitize(body.rstrip(), limit=1024)
+
+
+DASH_BUTTONS: tuple[Row, ...] = (
+    (("🔄 Обновить", "admin:dash", "primary"),),
+    (("← В панель", "admin:menu", None),),
+)
+
+
+def admin_proxies_caption(info: dict) -> str:
+    last = info.get("last") or {}
+    if info.get("age"):
+        mins, secs = divmod(int(info["age"]), 60)
+        age = f"{mins} мин" if mins else f"{secs} сек"
+    else:
+        age = "—"
+    body = (
+        "<blockquote>🌐 <b>Прокси-пул</b></blockquote>\n\n"
+        f"<b>Живых:</b> {info['pool']}\n"
+        f"<b>Возраст пула:</b> {age}\n"
+    )
+    if last:
+        body += (
+            f"<b>Собрано:</b> {last.get('raw', 0)} → "
+            f"<b>отобрано:</b> {last.get('good', 0)}\n"
+            f"<b>Источников с данными:</b> "
+            f"{last.get('sources_ok', 0)} / {last.get('sources_tried', 0)}\n"
+            f"<b>Заняло:</b> {last.get('elapsed', 0)} с\n"
+        )
+        top = (last.get("per_source") or [])[:8]
+        if top:
+            body += "\n<b>Топ источников</b>\n"
+            body += "\n".join(
+                f"{escape(item['source'])} — {item['raw']}" for item in top
+            )
+    else:
+        body += "\nПул ещё не собирался в этом запуске."
+    return sanitize(body, limit=1024)
+
+
+PROXY_BUTTONS: tuple[Row, ...] = (
+    (("🔄 Обновить пул", "adm:refresh", "primary"),),
+    (("← В панель", "admin:menu", None),),
+)

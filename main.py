@@ -30,7 +30,11 @@ import events
 import grants
 import guard
 import xrocket
+import metrics
 import monitor as monitoring
+import notes
+import promos
+import proxies
 import referrals
 import report
 import subs
@@ -68,6 +72,9 @@ READY: dict[int, tuple[str, str, str]] = {}
 AWAIT_NOTE: set[int] = set()
 # chat_id -> payment method, set when the user is typing a custom term
 AWAIT_DAYS: dict[int, str] = {}
+# chats waiting for a promo code or a new template text
+AWAIT_PROMO: set[int] = set()
+AWAIT_TEMPLATE: set[int] = set()
 # chat_id -> admin action awaiting an id or a broadcast text
 AWAIT_ADMIN: dict[int, str] = {}
 # new_user_id -> referrer_id from /start payload
@@ -188,6 +195,68 @@ def admin_stats() -> dict:
     }
 
 
+METHOD_LABELS: dict[str, str] = {
+    "cloudtips": "Карта / СБП",
+    "stars": "Звёзды",
+    "crypto": "Крипта",
+    "promo": "Промокод",
+    "referral": "Рефералка",
+    "grant": "Выдача",
+    "migrate": "Перенос",
+}
+
+
+def promo_discount(user_id: int) -> str:
+    percent, until = promos.discount_for(user_id)
+    if percent <= 0:
+        return ""
+    return f"−{percent}% до {promos.fmt_until(until)}"
+
+
+def admin_dashboard() -> dict:
+    stats = metrics.summary(7)
+    money_lines: list[str] = []
+    for method, bucket in sorted(stats["money"].items(),
+                                 key=lambda item: item[1]["rub"] + item[1]["stars"],
+                                 reverse=True):
+        parts = []
+        if bucket["rub"]:
+            parts.append(f"{bucket['rub']:.0f} ₽")
+        if bucket["stars"]:
+            parts.append(f"{bucket['stars']:g} ⭐")
+        if not parts:
+            continue
+        money_lines.append(
+            f"{escape(METHOD_LABELS.get(method, method))}: "
+            f"{' + '.join(parts)} ({bucket['count']})")
+    reason_lines = [
+        f"{escape(report.REASON_LABELS.get(key, key))} — {count}"
+        for key, count in stats["reasons"]
+    ]
+    return {
+        "users": users.count(),
+        "granted": paid_users(),
+        "dau": stats["dau"],
+        "active": stats["active"],
+        "payers": stats["payers"],
+        "conversion": stats["conversion"],
+        "runs": stats["reports"]["runs"],
+        "ok": stats["reports"]["ok"],
+        "total": stats["reports"]["total"],
+        "rate": stats["reports"]["rate"],
+        "days": stats["days"],
+        "money_lines": money_lines,
+        "reason_lines": reason_lines,
+    }
+
+
+def promo_rows() -> list[dict]:
+    rows = promos.list_codes()
+    for row in rows:
+        row["until_date"] = promos.fmt_until(row["until"]) if row["until"] else ""
+    return rows
+
+
 async def show_admin(chat_id: int, message_id: int | None = None) -> None:
     await paint(chat_id, message_id, ui.admin_caption(admin_stats()),
                 ui.ADMIN_BUTTONS)
@@ -218,14 +287,16 @@ async def show_gate2(chat_id: int, message_id: int | None = None) -> None:
 async def show_paywall(chat_id: int, user_id: int,
                        message_id: int | None = None) -> None:
     _, label = subs.status(user_id)
-    await paint(chat_id, message_id, ui.sub_caption(label, paywall=True),
+    await paint(chat_id, message_id,
+                ui.sub_caption(label, paywall=True, discount=promo_discount(user_id)),
                 ui.sub_method_buttons(billing.card_enabled(), xrocket.enabled(), paywall=True))
 
 
 async def show_subscription(chat_id: int, user_id: int,
                             message_id: int | None = None) -> None:
     _, label = subs.status(user_id)
-    await paint(chat_id, message_id, ui.sub_caption(label),
+    await paint(chat_id, message_id,
+                ui.sub_caption(label, discount=promo_discount(user_id)),
                 ui.sub_method_buttons(billing.card_enabled(), xrocket.enabled()))
 
 
@@ -242,17 +313,19 @@ async def show_captcha(chat_id: int, user_id: int, message_id: int | None = None
 
 def plan_buttons(method: str, user_id: int):
     items = []
+    percent, _ = promos.discount_for(user_id)
     for key in subs.ORDER:
         pl = subs.plan(key)
+        rub = promos.apply(percent, subs.rub_price(key))
         if method == "xtr":
             price = f"{subs.stars_price(key)} ⭐"
         elif method == "ct":
             # the card sum carries the user's kopecks, show it exactly
-            price = f"{billing.card_amount(user_id, key):.2f} ₽"
+            price = f"{billing.card_amount(user_id, key, rub):.2f} ₽"
         elif method == "crypto":
-            price = f"{subs.rub_price(key)} ₽"
+            price = f"{rub} ₽"
         else:
-            price = f"{subs.rub_price(key)} ₽"
+            price = f"{rub} ₽"
         items.append((key, pl["label"], price))
     return ui.sub_plan_buttons(method, tuple(items))
 
@@ -265,6 +338,7 @@ async def start_payment(chat_id: int, user_id: int, method: str, key: str) -> st
     if pl is None:
         return "no_plan"
     log.info("payment: uid=%s method=%s plan=%s", user_id, method, key)
+    percent, _ = promos.discount_for(user_id)
     if method == "xtr":
         if till is None:
             return "stars_down"
@@ -279,7 +353,8 @@ async def start_payment(chat_id: int, user_id: int, method: str, key: str) -> st
     if method == "ct":
         if not billing.card_enabled():
             return "card_down"
-        invoice = await billing.card_invoice(user_id, key)
+        invoice = await billing.card_invoice(user_id, key,
+                                             promos.apply(percent, subs.rub_price(key)))
         if not invoice:
             return "card_down"
         await api.send_prompt(http, chat_id,
@@ -289,7 +364,8 @@ async def start_payment(chat_id: int, user_id: int, method: str, key: str) -> st
     if method == "crypto":
         if not xrocket.enabled():
             return "crypto_down"
-        invoice = await xrocket.create_invoice(user_id, key, http)
+        invoice = await xrocket.create_invoice(
+            user_id, key, http, rub=promos.apply(percent, subs.rub_price(key)))
         if not invoice:
             return "crypto_down"
         await api.send_prompt(http, chat_id,
@@ -390,7 +466,7 @@ async def days_received(chat_id: int, user_id: int, text: str) -> None:
     except Exception:
         log.exception("custom invoice failed")
         answer = "sending_failed"
-    if answer not in ("invoice_sent", "card_sent", "stars_link"):
+    if answer not in ("invoice_sent", "card_sent", "stars_link", "crypto_sent"):
         await api.call(http, "sendMessage", chat_id=chat_id,
                        text=ui.pay_answer(answer), parse_mode="HTML")
 
@@ -710,6 +786,76 @@ async def admin_input(chat_id: int, text: str) -> None:
                    parse_mode="HTML")
 
 
+async def promo_received(chat_id: int, user_id: int, text: str) -> None:
+    if http is None:
+        return
+    AWAIT_PROMO.discard(chat_id)
+    result = promos.activate(user_id, text)
+    status = str(result.get("status") or "not_found")
+    if status == "days":
+        _, label = subs.status(user_id)
+        events.promo(user_id, str(result.get("code") or ""), status,
+                     int(result["days"]))
+        await api.send_prompt(http, chat_id,
+                              ui.promo_days_caption(int(result["days"]), label),
+                              ui.PROMO_BUTTONS)
+        return
+    if status == "discount":
+        percent, until = promos.discount_for(user_id)
+        events.promo(user_id, str(result.get("code") or ""), status, percent)
+        await api.send_prompt(
+            http, chat_id,
+            ui.promo_discount_caption(percent, promos.fmt_until(until)),
+            ui.PROMO_BUTTONS)
+        return
+    await api.send_prompt(http, chat_id, ui.promo_error(status), ui.PROMO_BUTTONS)
+
+
+async def promo_command(chat_id: int, text: str) -> None:
+    if http is None:
+        return
+    parts = text.split()
+    action = parts[1].lower() if len(parts) > 1 else ""
+    note = ""
+    if action == "add" and len(parts) >= 4:
+        spec = promos.parse_spec(parts[3])
+        limit = int(parts[4]) if len(parts) > 4 and parts[4].isdigit() else 0
+        raw_until = parts[5] if len(parts) > 5 else ""
+        until = promos.parse_until(raw_until)
+        if raw_until not in ("", "-", "0") and not until:
+            note = "Дата не распознана. Формат: 31.12.2026."
+        elif spec and promos.create(parts[2], spec[0], spec[1], limit, until):
+            note = f"Код {promos.normalize(parts[2])} создан."
+        else:
+            note = "Не получилось: код занят или параметры неверные."
+    elif action == "del" and len(parts) == 3:
+        note = "Код удалён." if promos.delete(parts[2]) else "Такого кода нет."
+    elif action not in ("", "list") and len(parts) == 2:
+        await promo_received(chat_id, chat_id, parts[1])
+        return
+    elif action not in ("", "list"):
+        note = "Неизвестное действие."
+    await api.send_prompt(http, chat_id,
+                          ui.promos_admin_caption(promo_rows(), note),
+                          ui.PROMO_ADMIN_BUTTONS)
+
+
+async def template_received(chat_id: int, user_id: int, text: str) -> None:
+    if http is None:
+        return
+    if text.startswith("/"):
+        AWAIT_TEMPLATE.add(chat_id)
+        await api.send_prompt(http, chat_id, ui.template_prompt(),
+                              ((("← К шаблонам", "menu:notes", None),),))
+        return
+    AWAIT_TEMPLATE.discard(chat_id)
+    ok, reason = notes.add(user_id, text)
+    caption = (ui.template_saved(len(notes.items(user_id))) if ok
+               else ui.template_error(reason))
+    await api.send_prompt(http, chat_id, caption,
+                          ((("📝 К шаблонам", "menu:notes", None),),))
+
+
 # --------------------------------------------------------------------------
 # updates
 # --------------------------------------------------------------------------
@@ -742,6 +888,7 @@ async def handle_message(msg: dict) -> None:
 
     fresh = user_id not in users.all_ids()
     users.touch(user_id)
+    metrics.touch(user_id)
     if fresh:
         await apply_referral(user_id)
 
@@ -779,6 +926,10 @@ async def handle_message(msg: dict) -> None:
 
     if user_id in settings.admins and text.startswith("/paid"):
         await paid_command(chat_id, text)
+        return
+
+    if user_id in settings.admins and text.startswith("/promo"):
+        await promo_command(chat_id, text)
         return
 
     if user_id in settings.admins and text.startswith("/allowlist"):
@@ -820,6 +971,24 @@ async def handle_message(msg: dict) -> None:
         await days_received(chat_id, user_id, text)
         return
 
+    if chat_id in AWAIT_PROMO:
+        await promo_received(chat_id, user_id, text)
+        return
+
+    if text.startswith("/promo"):
+        parts = text.split(maxsplit=1)
+        if len(parts) == 2:
+            await promo_received(chat_id, user_id, parts[1])
+        else:
+            AWAIT_PROMO.add(chat_id)
+            await api.send_prompt(http, chat_id, ui.promo_caption(),
+                                  ui.PROMO_BUTTONS)
+        return
+
+    if chat_id in AWAIT_TEMPLATE:
+        await template_received(chat_id, user_id, text)
+        return
+
     # a forwarded channel post carries the channel id — second way to bind
     forward = msg.get("forward_from_chat") or {}
     if (user_id in settings.admins and forward.get("type") == "channel"
@@ -833,6 +1002,8 @@ async def handle_message(msg: dict) -> None:
         QUEUED.pop(chat_id, None)
         READY.pop(chat_id, None)
         AWAIT_NOTE.discard(chat_id)
+        AWAIT_PROMO.discard(chat_id)
+        AWAIT_TEMPLATE.discard(chat_id)
         try:
             await api.send_menu(http, chat_id, settings.banner,
                                 ui.menu_caption(), ui.BUTTONS)
@@ -862,7 +1033,8 @@ async def handle_message(msg: dict) -> None:
         if not text or text.startswith("/"):
             READY[chat_id] = entry
             AWAIT_NOTE.add(chat_id)
-            await api.send_prompt(http, chat_id, ui.note_prompt(), ui.NOTE_BUTTONS)
+            await api.send_prompt(http, chat_id, ui.note_prompt(),
+                                  ui.note_buttons(notes.items(user_id)))
             return
         kind, target, reason = entry
         await run_job(chat_id, target, kind, reason, sanitize(text, limit=4000))
@@ -1059,6 +1231,7 @@ async def _run_job(chat_id: int, target: str, kind: str, reason: str,
     except Exception:
         log.exception("log delivery failed for chat %s", chat_id)
 
+    metrics.report(reason, result["ok"], result["failed"], result["total"])
     events.report_done(chat_id, target, result["ok"], result["failed"],
                        result["total"])
 
@@ -1115,6 +1288,7 @@ async def captcha_callback(cb: dict, chat_id: int, user_id: int,
             return
         fresh = user_id not in users.all_ids()
         users.touch(user_id)
+        metrics.touch(user_id)
         if fresh:
             events.new_user(user_id,
                             str((cb.get("from") or {}).get("username") or ""))
@@ -1157,11 +1331,32 @@ async def handle_callback(cb: dict) -> None:
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
         await show_captcha(chat_id, user_id, message_id)
         return
+    metrics.touch(user_id)
 
     if user_id in settings.admins and data.startswith(("admin:", "adm:")):
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
         if data in ("admin:menu", "admin:stats"):
             await edit(ui.admin_caption(admin_stats()), ui.ADMIN_BUTTONS)
+        elif data == "admin:dash":
+            await edit(ui.admin_dash_caption(admin_dashboard()), ui.DASH_BUTTONS)
+        elif data == "admin:proxies":
+            await edit(ui.admin_proxies_caption(proxies.status()), ui.PROXY_BUTTONS)
+        elif data == "adm:refresh":
+            await api.call(http, "sendMessage", chat_id=chat_id,
+                           text="⏳ Обновляю пул прокси…", parse_mode="HTML")
+
+            async def refresh_pool() -> None:
+                try:
+                    await proxies.refresh()
+                    await edit(ui.admin_proxies_caption(proxies.status()),
+                               ui.PROXY_BUTTONS)
+                except Exception:
+                    log.exception("proxy refresh failed")
+
+            # scraping and probing can take a minute: updates must keep flowing
+            asyncio.create_task(refresh_pool())
+        elif data == "admin:promos":
+            await edit(ui.promos_admin_caption(promo_rows()), ui.PROMO_ADMIN_BUTTONS)
         elif data == "admin:monitors":
             await show_admin_monitors(chat_id, message_id)
         elif data in ("admin:grant", "admin:revoke", "admin:broadcast"):
@@ -1248,18 +1443,56 @@ async def handle_callback(cb: dict) -> None:
 
     if data == "menu:home":
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        AWAIT_PROMO.discard(chat_id)
+        AWAIT_TEMPLATE.discard(chat_id)
         await edit(ui.menu_caption(), ui.BUTTONS)
         return
 
     if data == "menu:profile":
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        AWAIT_PROMO.discard(chat_id)
+        AWAIT_TEMPLATE.discard(chat_id)
         channels = (
             ("✅" if await permitted(user_id) else "❌") + " / " +
             ("✅" if await member_of_log_channel(user_id) else "❌")
         )
         _, label = subs.status(user_id)
-        await edit(ui.profile_caption(user_id, label, channels),
+        await edit(ui.profile_caption(user_id, label, channels,
+                                      promo_discount(user_id)),
                    ui.PROFILE_BUTTONS)
+        return
+
+    if data == "menu:promo":
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        AWAIT_TEMPLATE.discard(chat_id)
+        AWAIT_PROMO.add(chat_id)
+        await edit(ui.promo_caption(), ui.PROMO_BUTTONS)
+        return
+
+    if data == "menu:notes":
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        AWAIT_PROMO.discard(chat_id)
+        AWAIT_TEMPLATE.discard(chat_id)
+        items = notes.items(user_id)
+        await edit(ui.notes_caption(items), ui.notes_buttons(items))
+        return
+
+    if data == "note:add":
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        AWAIT_TEMPLATE.add(chat_id)
+        await edit(ui.template_prompt(),
+                   ((("← К шаблонам", "menu:notes", None),),))
+        return
+
+    if data.startswith("note:del:"):
+        try:
+            index = int(data.rsplit(":", 1)[1])
+        except ValueError:
+            index = -1
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        notes.remove(user_id, index)
+        items = notes.items(user_id)
+        await edit(ui.notes_caption(items), ui.notes_buttons(items))
         return
 
     if data == "menu:ref":
@@ -1324,6 +1557,24 @@ async def handle_callback(cb: dict) -> None:
         await edit(ui.target_caption(), ui.TARGET_BUTTONS)
         return
 
+    if data.startswith("note:t:"):
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        try:
+            index = int(data.rsplit(":", 1)[1])
+        except ValueError:
+            index = -1
+        items = notes.items(user_id)
+        entry = READY.pop(chat_id, None)
+        AWAIT_NOTE.discard(chat_id)
+        if entry is None or not 0 <= index < len(items):
+            await edit(ui.target_caption(), ui.TARGET_BUTTONS)
+            return
+        kind, target, reason = entry
+        await run_job(chat_id, target, kind, reason,
+                      sanitize(notes.render(items[index]["text"], target),
+                               limit=4000))
+        return
+
     if data == "note:skip":
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
         AWAIT_NOTE.discard(chat_id)
@@ -1367,7 +1618,8 @@ async def handle_callback(cb: dict) -> None:
         kind, target = entry
         READY[chat_id] = (kind, target, reason)
         AWAIT_NOTE.add(chat_id)
-        await api.send_prompt(http, chat_id, ui.note_prompt(), ui.NOTE_BUTTONS)
+        await api.send_prompt(http, chat_id, ui.note_prompt(),
+                              ui.note_buttons(notes.items(user_id)))
         return
 
     await api.call(

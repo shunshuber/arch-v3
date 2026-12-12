@@ -42,9 +42,12 @@ def kopeck_tail(user_id: int) -> int:
     return 10 + abs(int(user_id)) % 90
 
 
-def card_amount(user_id: int, key: str) -> float:
-    """Plan price with the user's kopeck tail: no two payers send the same sum."""
-    base = subs.rub_price(key)
+def card_amount(user_id: int, key: str, rub: int | None = None) -> float:
+    """Plan price with the user's kopeck tail: no two payers send the same sum.
+
+    rub carries the already discounted base when a promo code is active.
+    """
+    base = subs.rub_price(key) if rub is None else int(rub)
     return round(base + kopeck_tail(user_id) / 100, 2) if base else 0.0
 
 
@@ -172,11 +175,11 @@ async def _card_status(sid: str) -> str:
     return "wait"
 
 
-async def card_invoice(user_id: int, key: str) -> dict | None:
+async def card_invoice(user_id: int, key: str, rub: int | None = None) -> dict | None:
     pl = subs.plan(key)
     if pl is None:
         return None
-    amount = card_amount(user_id, key)
+    amount = card_amount(user_id, key, rub)
     if not amount:
         return None
     now = time.time()

@@ -124,6 +124,9 @@ jobs:
           cp allowlist.json state/ 2>/dev/null || true
           cp users.json state/ 2>/dev/null || true
           cp method_cooldown.json state/ 2>/dev/null || true
+          cp notes.json state/ 2>/dev/null || true
+          cp promos.json state/ 2>/dev/null || true
+          cp metrics.json state/ 2>/dev/null || true
           tar -czf state.tar.gz -C state .
           openssl enc -aes-256-cbc -pbkdf2 -salt -in state.tar.gz -out state.enc -pass env:STATE_KEY
           rm -f state.tar.gz

@@ -28,9 +28,11 @@ _chat = 0
 METHOD_NAMES = {
     "cloudtips": "карта / СБП",
     "stars": "звёзды",
+    "crypto": "криптовалюта",
     "grant": "выдача оператора",
     "migrate": "перенос из старого бота",
     "paid": "закрыто по сумме",
+    "promo": "промокод",
 }
 
 
@@ -146,6 +148,14 @@ def revoked(actor: int, uid: int) -> None:
     push(f"{_head('Доступ отозван')}\n\n"
          f"<b>Кто:</b> {_who(actor)}\n"
          f"<b>У кого:</b> {_who(uid)}")
+
+
+def promo(uid: int, code: str, kind: str, value: int) -> None:
+    effect = f"скидка −{value}%" if kind == "discount" else f"+{value} дн."
+    push(f"{_head('Промокод')}\n\n"
+         f"<b>Кто:</b> {_who(uid)}\n"
+         f"<b>Код:</b> <code>{escape(code)}</code>\n"
+         f"<b>Начислено:</b> {escape(effect)}")
 
 
 def migrated(count: int) -> None:
