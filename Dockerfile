@@ -25,7 +25,8 @@ COPY . .
 RUN chmod +x /app/docker-entrypoint.sh \
     && mkdir -p /data/sessions /data/logs
 
-VOLUME ["/data"]
+# Railway mounts its own volume at /data; a docker VOLUME instruction is
+# rejected by its validator, so the directory is all this image declares.
 
 # the bot flushes its JSON stores on every mutation; SIGTERM is enough for a
 # clean redeploy

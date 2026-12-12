@@ -19,12 +19,14 @@
 
 - проект `arch-v3` (`a03b0088-2f78-4f93-9810-bd8e6e7e14c9`), сервис `arch-v3`,
   том `arch-v3-volume` смонтирован в `/data`;
-- переменные стоят: `CASHIER_TOKEN`, `TG_API_ID`, `TG_API_HASH`,
-  `ADMIN_IDS=8661362112`, `DATA_DIR=/data`, `RAILWAY_DEPLOYMENT_OVERLAP_SECONDS=0`;
-- репозиторий слинкован с проектом, `railway init` и `railway add` повторять не надо;
-- осталось добавить `BOT_TOKEN` и `XROCKET_API_KEY`;
-- дальше — разделы 1–2 (свежий export, стоп Actions) и
-  `railway up staging -s arch-v3`.
+- переменные стоят все: `BOT_TOKEN`, `CASHIER_TOKEN`, `XROCKET_API_KEY`,
+  `TG_API_ID`, `TG_API_HASH`, `ADMIN_IDS=8661362112`, `DATA_DIR=/data`,
+  `RAILWAY_DEPLOYMENT_OVERLAP_SECONDS=0`;
+- бот переехал: `online as @Arch_V3Bot`, 29 сессий, `paid: 19`, канал привязан,
+  карточный и крипто-поллеры запущены;
+- `bot.yml` — `disabled_manually`; кэш `state-48983354317-1` остаётся точкой отката;
+- дальше деплой либо `railway up` из `staging`, либо подключённый к сервису
+  репозиторий (пока не подключён).
 
 ---
 
@@ -236,6 +238,7 @@ railway open
 | `state: 0 sessions` | `seed/` не попал в контекст: пересобрать `-Force`, проверить `.railwayignore` |
 | После редеплоя пустые подписки | том не смонтирован в `/data` или `DATA_DIR` не совпадает |
 | Сборка упала на `tgcrypto` | в образе есть `gcc`; смотреть `railway logs -b` |
+| `dockerfile invalid: docker VOLUME` | Railway монтирует том сам, `VOLUME` в Dockerfile запрещён |
 | Сервис «спит» | включён Serverless / App Sleeping |
 
 ---
