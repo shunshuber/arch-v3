@@ -1,0 +1,7 @@
+{
+ "source": "operator grants, applied once per user/plan at startup",
+ "users": [
+  {"id": 8942665598, "plans": ["premium", "forever"]}
+ ],
+ "allow": [8942665598]
+}

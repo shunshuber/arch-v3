@@ -170,6 +170,40 @@ def extend(user_id: int, days: int, method: str = "grant") -> float:
     return float(rec.get("until") or 0)
 
 
+def activate_once(user_id: int, key: str, method: str = "grant") -> bool:
+    """Apply a plan from the checked-in grant list exactly once per user.
+
+    A seed that ran once must not extend a term again on the next runner, so
+    the record carries the tag. The forever flag is never cleared here: a
+    lifetime grant outlives anything applied after it.
+    """
+    pl = plan(key)
+    if pl is None:
+        raise ValueError(f"unknown plan {key!r}")
+    data = load()
+    rec = data.setdefault(str(user_id), {})
+    tag = f"{key}:{method}"
+    seeds = rec.get("seeds")
+    if not isinstance(seeds, list):
+        seeds = []
+        rec["seeds"] = seeds
+    if tag in seeds:
+        return False
+    seeds.append(tag)
+    now = time.time()
+    if pl.get("forever") or int(pl.get("days") or 0) <= 0:
+        rec["forever"] = True
+        rec["until"] = float(rec.get("until") or 0)
+    else:
+        base = max(float(rec.get("until") or 0), now)
+        rec["until"] = base + pl["days"] * 86400
+    rec["updated"] = now
+    _save(data)
+    _ledger(user_id, key, method, 0, "")
+    log.info("subscription: uid=%s plan=%s seeded", user_id, key)
+    return True
+
+
 def revoke(user_id: int) -> None:
     data = load()
     if data.pop(str(user_id), None) is not None:

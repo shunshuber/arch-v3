@@ -27,6 +27,7 @@ import cashier
 import gate as gating
 import cooldowns
 import events
+import grants
 import guard
 import xrocket
 import monitor as monitoring
@@ -1433,6 +1434,7 @@ async def main() -> None:
     await events.resolve()
     users.migrate()
     subs.migrate_forever()
+    grants.apply()
     guard.seed(me["username"], me["id"], settings.admins, binding.channel_id())
     log.info("online as @%s (id %s), sessions: %s, channel: %s, logs: %s, paid: %s",
              me["username"], me["id"], pool.count(),
