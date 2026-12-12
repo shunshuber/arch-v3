@@ -15,6 +15,17 @@
 Цена: Hobby $5/мес (включает $5 usage). Бот занимает ~0.1 vCPU и ~300 МБ, так что
 укладывается в базовые $5. Пробный кредит $5 даётся один раз.
 
+## Состояние на сейчас
+
+- проект `arch-v3` (`a03b0088-2f78-4f93-9810-bd8e6e7e14c9`), сервис `arch-v3`,
+  том `arch-v3-volume` смонтирован в `/data`;
+- переменные стоят: `CASHIER_TOKEN`, `TG_API_ID`, `TG_API_HASH`,
+  `ADMIN_IDS=8661362112`, `DATA_DIR=/data`, `RAILWAY_DEPLOYMENT_OVERLAP_SECONDS=0`;
+- репозиторий слинкован с проектом, `railway init` и `railway add` повторять не надо;
+- осталось добавить `BOT_TOKEN` и `XROCKET_API_KEY`;
+- дальше — разделы 1–2 (свежий export, стоп Actions) и
+  `railway up staging -s arch-v3`.
+
 ---
 
 ## Что уже лежит в репозитории
