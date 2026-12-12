@@ -1,0 +1,18 @@
+.git
+__pycache__
+*.pyc
+.venv
+venv
+.env
+.env.*
+logs
+sessions
+state
+state.enc
+state.tar.gz
+sessions_export.tar.gz
+
+# The migration bundle travels with the first upload only. The repo keeps
+# seed/ out of git; this file keeps it in the Railway build context.
+!seed
+!seed/**

@@ -60,15 +60,21 @@ def _load() -> Settings:
     except ValueError:
         log_channel = -1004458766049
 
+    # A persistent volume (Railway) keeps sessions, billing and access state in
+    # one place. On Actions DATA_DIR is unset and everything stays in the repo
+    # directory as before.
+    data_dir = Path(os.getenv("DATA_DIR", "").strip() or str(BASE_DIR))
+    data_dir = data_dir.expanduser().resolve()
+
     return Settings(
         bot_token=token,
         api_id=int(os.getenv("TG_API_ID", "6")),
         api_hash=os.getenv("TG_API_HASH", "eb06d4abfb49dc3eeb1aeb98ae0f581e"),
         admins=tuple(admins),
         banner=BASE_DIR / "assets" / "banner.png",
-        sessions_dir=BASE_DIR / "sessions",
-        logs_dir=BASE_DIR / "logs",
-        root=BASE_DIR,
+        sessions_dir=data_dir / "sessions",
+        logs_dir=data_dir / "logs",
+        root=data_dir,
         channel_link=os.getenv("CHANNEL_LINK", "https://t.me/+XKoOdo2v3igyNTli").strip(),
         log_channel_id=log_channel,
         run_deadline=deadline,

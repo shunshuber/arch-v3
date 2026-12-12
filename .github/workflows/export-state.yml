@@ -1,0 +1,49 @@
+name: export-state
+
+# One-shot bridge from the Actions state cache to a Railway volume.
+# Run it manually, download the artifact, unpack it into seed/ and deploy:
+# tools/prepare-railway.ps1 does the last two steps.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: restore state
+        uses: actions/cache/restore@v4
+        with:
+          path: state.enc
+          key: state-export-${{ github.run_id }}
+          restore-keys: |
+            state-
+
+      - name: decrypt state
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+        run: |
+          set -eu
+          if [ ! -f state.enc ]; then
+            echo "no cached state — nothing to export"
+            exit 1
+          fi
+          if [ -z "$STATE_KEY" ]; then
+            echo "STATE_KEY secret is missing"
+            exit 1
+          fi
+          openssl enc -d -aes-256-cbc -pbkdf2 -in state.enc -out state.tar.gz -pass env:STATE_KEY
+          echo "sessions in archive: $(tar -tzf state.tar.gz | grep -c 'sessions/.*\.session$' || true)"
+          tar -tzf state.tar.gz | head -30
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: state-plain
+          path: state.tar.gz
+          retention-days: 1
+          if-no-files-found: error

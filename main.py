@@ -641,6 +641,41 @@ async def dump_sessions(chat_id: int) -> None:
         log.exception("session dump failed")
 
 
+def pack_state() -> Path:
+    """Whole runtime directory, minus logs and previous backups.
+
+    On a volume there is no cache to fall back on, so this archive is the only
+    off-host copy of subs.json, the ledger and the sessions.
+    """
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    path = settings.root / f"state_backup_{stamp}.tar.gz"
+    skip = {"logs", "__pycache__", "sessions_export.tar.gz"}
+    with tarfile.open(path, "w:gz") as tar:
+        for item in sorted(settings.root.iterdir()):
+            if item.name in skip or item.name.startswith("state_backup_"):
+                continue
+            tar.add(item, arcname=item.name)
+    return path
+
+
+async def backup_state(chat_id: int) -> None:
+    if http is None:
+        return
+    if chat_id not in settings.admins:
+        log.warning("state backup blocked for chat %s", chat_id)
+        return
+    try:
+        path = pack_state()
+        try:
+            await api.send_document(
+                http, chat_id, path,
+                caption="🗄 <b>Состояние</b> — распаковать в /data на томе")
+        finally:
+            path.unlink(missing_ok=True)
+    except Exception:
+        log.exception("state backup failed")
+
+
 # --------------------------------------------------------------------------
 # gate
 # --------------------------------------------------------------------------
@@ -988,6 +1023,12 @@ async def handle_message(msg: dict) -> None:
         if chat_id != user_id:
             return
         await dump_sessions(chat_id)
+        return
+
+    if user_id in settings.admins and text.startswith("/backup"):
+        if chat_id != user_id:
+            return
+        await backup_state(chat_id)
         return
 
     if user_id in settings.admins and text.startswith("/admin"):

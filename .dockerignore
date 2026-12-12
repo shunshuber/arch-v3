@@ -1,0 +1,17 @@
+.git
+.gitignore
+.github
+__pycache__
+**/__pycache__
+*.pyc
+.venv
+venv
+.env
+.env.*
+logs
+sessions
+state
+state.enc
+state.tar.gz
+sessions_export.tar.gz
+tools

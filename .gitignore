@@ -31,3 +31,9 @@ xrocket_pending.json
 notes.json
 promos.json
 metrics.json
+
+# Railway migration workspace: the seed carries live sessions and billing data
+seed/
+staging/
+migrate/
+railway.env
