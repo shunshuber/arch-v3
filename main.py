@@ -938,6 +938,9 @@ async def handle_channel_post(post: dict) -> None:
 async def start_monitor(chat_id: int, target: str, kind: str) -> None:
     if http is None:
         return
+    # web reports are external form submissions, not Telegram objects to watch
+    if kind == "web":
+        return
     try:
         entry = await watcher.watch(chat_id, target, kind)
     except Exception:

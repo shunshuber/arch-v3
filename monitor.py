@@ -294,16 +294,23 @@ class TargetMonitor:
         try:
             message = await client.get_messages(chat, msg_id)
         except ACCESS_ERRORS:
-            # the account cannot read the chat — nothing is proven by that
+            # the account cannot read the chat - nothing is proven by that
             log.debug("message check blocked for %s", entry.get("label"))
             return False
         except (UsernameNotOccupied, UsernameInvalid):
-            return True
+            # username renamed/unresolvable is not proof the post was deleted
+            log.debug("message check unresolved for %s", entry.get("label"))
+            return False
         except Exception as exc:
             log.debug("message check skipped for %s: %s", entry.get("label"), exc)
             return False
         # the post is still there: whatever happened to its author, the target lives
-        return message is None
+        if message is None:
+            return True
+        # Pyrogram can return an empty message object for deleted messages
+        if getattr(message, "empty", False):
+            return True
+        return False
 
     async def _owner_gone(self, client: Client, entry: dict) -> bool:
         if entry.get("kind") == "channel":
@@ -311,10 +318,12 @@ class TargetMonitor:
                 await client.get_chat(entry["owner"])
                 return False
             except ACCESS_ERRORS:
-                # banned or not a member — a reason to stop checking, not a notice
+                # banned or not a member - a reason to stop checking, not a notice
                 return False
             except (UsernameNotOccupied, UsernameInvalid):
-                return True
+                # rename/unresolve is ambiguous; do not spam deletion notices
+                log.debug("chat check unresolved for %s", entry.get("label"))
+                return False
             except Exception as exc:
                 log.debug("chat check skipped for %s: %s", entry.get("label"), exc)
                 return False
@@ -323,7 +332,9 @@ class TargetMonitor:
         except ACCESS_ERRORS:
             return False
         except (UsernameNotOccupied, UsernameInvalid):
-            return True
+            # unresolved username is not proof of deletion
+            log.debug("user check unresolved for %s", entry.get("label"))
+            return False
         except Exception as exc:
             log.debug("user check skipped for %s: %s", entry.get("label"), exc)
             return False
@@ -365,8 +376,22 @@ class TargetMonitor:
                             if not await self._gone(second, entry):
                                 entry["hits"] = 0
                                 changed = True
+            elif suspects:
+                # no second session available: do not send deletion notices
+                for entry in suspects:
+                    entry["hits"] = 0
+                    changed = True
+                suspects = []
+
+            # safety cap: never spam a burst of notices in one sweep
+            notified = 0
             for entry in suspects:
                 if entry.get("hits", 0) < 2:
+                    continue
+                if notified >= 5:
+                    # keep remaining suspects for next sweep instead of bursting
+                    entry["hits"] = 1
+                    changed = True
                     continue
                 try:
                     await self.notify(entry)
@@ -375,6 +400,7 @@ class TargetMonitor:
                 if entry in self.items:
                     self.items.remove(entry)
                 changed = True
+                notified += 1
                 log.info("target gone: %s", entry["label"])
             if changed:
                 self._save()
