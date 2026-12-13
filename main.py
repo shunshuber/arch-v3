@@ -72,6 +72,8 @@ QUEUED: dict[int, tuple[str, str]] = {}
 READY: dict[int, tuple[str, str, str]] = {}
 # chats that are currently expected to send that text
 AWAIT_NOTE: set[int] = set()
+# generated complaint text waiting for confirmation
+GENERATED: dict[int, str] = {}
 # chat_id -> payment method, set when the user is typing a custom term
 AWAIT_DAYS: dict[int, str] = {}
 # chats waiting for a promo code or a new template text
@@ -1286,6 +1288,7 @@ async def handle_message(msg: dict) -> None:
         QUEUED.pop(chat_id, None)
         READY.pop(chat_id, None)
         AWAIT_NOTE.discard(chat_id)
+        GENERATED.pop(chat_id, None)
         AWAIT_PROMO.discard(chat_id)
         AWAIT_TEMPLATE.discard(chat_id)
         AWAIT_PROMO_NEW.pop(chat_id, None)
@@ -1307,6 +1310,7 @@ async def handle_message(msg: dict) -> None:
         QUEUED.pop(chat_id, None)
         READY.pop(chat_id, None)
         AWAIT_NOTE.discard(chat_id)
+        GENERATED.pop(chat_id, None)
         await show_paywall(chat_id, user_id)
         return
 
@@ -1862,6 +1866,7 @@ async def handle_callback(cb: dict) -> None:
         QUEUED.pop(chat_id, None)
         READY.pop(chat_id, None)
         AWAIT_NOTE.discard(chat_id)
+        GENERATED.pop(chat_id, None)
         await edit(ui.target_caption(), ui.TARGET_BUTTONS)
         return
 
@@ -1874,6 +1879,7 @@ async def handle_callback(cb: dict) -> None:
         items = notes.items(user_id)
         entry = READY.pop(chat_id, None)
         AWAIT_NOTE.discard(chat_id)
+        GENERATED.pop(chat_id, None)
         if entry is None or not 0 <= index < len(items):
             await edit(ui.target_caption(), ui.TARGET_BUTTONS)
             return
@@ -1886,9 +1892,9 @@ async def handle_callback(cb: dict) -> None:
     if data == "note:gen":
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"],
                        text="Генерирую текст...")
-        AWAIT_NOTE.discard(chat_id)
-        entry = READY.pop(chat_id, None)
+        entry = READY.get(chat_id)
         if entry is None:
+            await edit(ui.target_caption(), ui.TARGET_BUTTONS)
             return
         kind, target, reason = entry
         wait_msg = await api.call(http, "sendMessage", chat_id=chat_id,
@@ -1901,18 +1907,46 @@ async def handle_callback(cb: dict) -> None:
         except Exception:
             pass
         if not generated:
-            READY[chat_id] = entry
             AWAIT_NOTE.add(chat_id)
             await api.send_prompt(http, chat_id,
-                                  ui.note_prompt() + "\n\n⚠️ Не удалось сгенерировать. Попробуйте ещё раз или введите текст.",
+                                  ui.note_prompt(),
                                   ui.note_buttons(notes.items(user_id)))
+            await api.call(http, "sendMessage", chat_id=chat_id,
+                           text="⚠️ Не удалось сгенерировать. Попробуйте ещё раз или введите текст.")
             return
+        GENERATED[chat_id] = generated
+        AWAIT_NOTE.discard(chat_id)
+        await edit(ui.generated_note_caption(generated), ui.GENERATED_NOTE_BUTTONS)
+        return
+
+    if data == "note:send":
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        entry = READY.pop(chat_id, None)
+        generated = GENERATED.pop(chat_id, "")
+        AWAIT_NOTE.discard(chat_id)
+        if entry is None or not generated:
+            await edit(ui.target_caption(), ui.TARGET_BUTTONS)
+            return
+        kind, target, reason = entry
         await run_job(chat_id, target, kind, reason, generated)
+        return
+
+    if data == "note:back":
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        GENERATED.pop(chat_id, None)
+        entry = READY.get(chat_id)
+        if entry is None:
+            await edit(ui.target_caption(), ui.TARGET_BUTTONS)
+            return
+        AWAIT_NOTE.add(chat_id)
+        await api.send_prompt(http, chat_id, ui.note_prompt(),
+                              ui.note_buttons(notes.items(user_id)))
         return
 
     if data == "note:skip":
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
         AWAIT_NOTE.discard(chat_id)
+        GENERATED.pop(chat_id, None)
         entry = READY.pop(chat_id, None)
         if entry is None:
             return
@@ -1941,6 +1975,7 @@ async def handle_callback(cb: dict) -> None:
         QUEUED.pop(chat_id, None)
         READY.pop(chat_id, None)
         AWAIT_NOTE.discard(chat_id)
+        GENERATED.pop(chat_id, None)
         WAITING[chat_id] = kind
         await api.call(http, "sendMessage", chat_id=chat_id,
                        text=ui.target_prompt(kind), parse_mode="HTML")
@@ -1958,6 +1993,7 @@ async def handle_callback(cb: dict) -> None:
         kind, target = entry
         READY[chat_id] = (kind, target, reason)
         AWAIT_NOTE.add(chat_id)
+        GENERATED.pop(chat_id, None)
         await api.send_prompt(http, chat_id, ui.note_prompt(),
                               ui.note_buttons(notes.items(user_id)))
         return

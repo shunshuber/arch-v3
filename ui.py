@@ -1034,6 +1034,23 @@ def note_buttons(items: list[dict]) -> tuple[Row, ...]:
     return tuple(rows)
 
 
+def generated_note_caption(text: str) -> str:
+    body = (
+        "<blockquote>🤖 <b>Сгенерированный текст</b></blockquote>\n\n"
+        f"<blockquote>{escape(text)}</blockquote>\n\n"
+        "Отправить этот текст в жалобу?"
+    )
+    return sanitize(body, limit=3500)
+
+
+GENERATED_NOTE_BUTTONS: tuple[Row, ...] = (
+    (("✅ Отправить", "note:send", "primary"),),
+    (("🔄 Перегенерировать", "note:gen", None),),
+    (("✏️ Ввести свой", "note:back", None),),
+    (("⏭ Без текста", "note:skip", None),),
+)
+
+
 # --------------------------------------------------------------------------
 # admin dashboard and proxy panel
 # --------------------------------------------------------------------------
