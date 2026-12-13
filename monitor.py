@@ -36,7 +36,8 @@ from report import SessionPool, kind_for_target, normalise
 
 log = logging.getLogger("monitor")
 
-CHECK_INTERVAL = 300
+CHECK_INTERVAL = 1
+CHECK_TIMEOUT = 0.8
 # watches dropped by the old "deleted" check, which read a deleted author
 # account or a session ban as a deleted target. Re-registered once on boot.
 RESTORE: tuple[tuple[int, str, str], ...] = (
@@ -116,6 +117,7 @@ class TargetMonitor:
         # rotates the account used for checks, so one session that cannot reach
         # a chat does not make every sweep lie the same way
         self._turn = 0
+        self._sweep_count = 0
 
     def _load(self) -> list[dict]:
         if not self.path.exists():
@@ -346,6 +348,15 @@ class TargetMonitor:
             return await self._message_gone(client, entry, *found)
         return await self._owner_gone(client, entry)
 
+    async def _safe_gone(self, client: Client, entry: dict) -> bool:
+        try:
+            return await asyncio.wait_for(
+                self._gone(client, entry), timeout=CHECK_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            log.debug("monitor check timed out for %s", entry.get("label"))
+            return False
+
     async def _sweep(self) -> None:
         if not self.items:
             return
@@ -353,14 +364,16 @@ class TargetMonitor:
             if not self.items:
                 return
             names = self.pool.names()
-            self._turn += 1
+            self._sweep_count += 1
+            if self._sweep_count % 30 == 0:
+                self._turn += 1
             changed = False
             suspects: list[dict] = []
             async with self._session() as client:
                 if client is None:
                     return
                 for entry in list(self.items):
-                    if await self._gone(client, entry):
+                    if await self._safe_gone(client, entry):
                         entry["hits"] = int(entry.get("hits") or 0) + 1
                         changed = True
                         if entry["hits"] >= 2:
@@ -373,7 +386,7 @@ class TargetMonitor:
                 async with self._session(offset=1) as second:
                     if second is not None:
                         for entry in suspects:
-                            if not await self._gone(second, entry):
+                            if not await self._safe_gone(second, entry):
                                 entry["hits"] = 0
                                 changed = True
             elif suspects:

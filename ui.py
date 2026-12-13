@@ -12,6 +12,8 @@ WELCOME = "<blockquote>⛄️ Добро пожаловать! Меню:</blockq
 
 TARGETS = "<blockquote>⛄️ <b>Обычный:</b></blockquote>"
 
+TARGET_PREVIEW = "<blockquote>⛄️ <b>Проверка цели</b></blockquote>"
+
 
 CATEGORIES = "<blockquote>📂 <b>Категории методов</b></blockquote>\n\nВыберите категорию:"
 PREMIUM_EMPTY = "<blockquote>\U0001f48e <b>\u041f\u0440\u0435\u043c\u0438\u0443\u043c</b></blockquote>\n\n\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u043c\u0435\u0442\u043e\u0434:"
@@ -123,6 +125,12 @@ TARGET_BUTTONS: tuple[Row, ...] = (
     (("← Назад", "menu:start", None),),
 )
 
+PREVIEW_BUTTONS: tuple[Row, ...] = (
+    (("Подтвердить цель", "preview:confirm", "primary"),),
+    (("Изменить ссылку", "preview:change", None),),
+    (("← К выбору типа", "menu:targets", None),),
+)
+
 REASONS = "<blockquote>⛄ <b>Выберите причину обращения:</b></blockquote>"
 
 NOTE_PROMPT = "<blockquote>⛄ <b>Отправьте текст обращения:</b></blockquote>"
@@ -225,6 +233,31 @@ def menu_caption() -> str:
 
 def target_caption() -> str:
     return sanitize(TARGETS, limit=1024)
+
+
+def target_preview_caption(preview: dict) -> str:
+    status = str(preview.get("status") or "unknown")
+    status_labels = {
+        "ok": "Цель доступна",
+        "syntax": "Ссылка распознана, доступность не проверена",
+        "missing": "Цель не найдена",
+        "unavailable": "Сессия не смогла проверить цель",
+    }
+    kind = escape(str(preview.get("kind_label") or preview.get("kind") or ""))
+    target = escape(str(preview.get("target") or "")[:500])
+    title = escape(str(preview.get("title") or "—")[:180])
+    owner = escape(str(preview.get("owner") or "—")[:180])
+    body = (
+        f"{TARGET_PREVIEW}\n\n"
+        f"<b>Тип:</b> {kind}\n"
+        f"<b>Цель:</b> <code>{target}</code>\n"
+        f"<b>Название:</b> {title}\n"
+        f"<b>Автор:</b> {owner}\n"
+        f"<b>Статус:</b> {escape(status_labels.get(status, status))}\n\n"
+        "Проверьте данные и подтвердите отправку."
+    )
+    return sanitize(body, limit=1024)
+
 
 def categories_caption() -> str:
     return sanitize(CATEGORIES, limit=1024)
@@ -526,9 +559,11 @@ def history_caption(entries: list[dict]) -> str:
             stamp = "--.-- --:--"
         target = escape(str(entry.get("target", ""))[:48])
         kind = escape(str(entry.get("kind", "")))
+        case_id = escape(str(entry.get("id", "—")))
         ok = int(entry.get("ok", 0) or 0)
         failed = int(entry.get("failed", 0) or 0)
-        lines.append(f"<b>{stamp}</b> · {kind} · <code>{target}</code>")
+        lines.append(f"<b>{case_id}</b> · {stamp} · {kind}")
+        lines.append(f"<code>{target}</code>")
         lines.append(f"Результат: <b>{ok}</b> успешно, {failed} без результата")
         lines.append("")
     return sanitize("\n".join(lines).rstrip(), limit=1024)
@@ -896,15 +931,18 @@ def sending_caption(frame: int, done: int, total: int, ok: int = 0,
     )
 
 
-def summary_text(result: dict, reason_label: str = "") -> str:
+def summary_text(result: dict, reason_label: str = "",
+                 case_id: str = "") -> str:
     ok = max(0, int(result.get("ok") or 0))
     failed = max(0, int(result.get("failed") or 0))
     total = max(0, int(result.get("total") or 0))
     lines = [
         "<blockquote>⛄️ <b>Обращение обработано</b></blockquote>",
+        f"<b>Case ID:</b> <code>{escape(case_id)}</code>" if case_id else "",
         f"<b>Успешно:</b> {ok} из {total}",
         f"<b>Без результата:</b> {failed}",
     ]
+    lines = [line for line in lines if line]
     if reason_label:
         lines.append(f"<b>Причина:</b> {escape(reason_label)}")
     if result.get("elapsed") is not None:

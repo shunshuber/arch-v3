@@ -513,6 +513,38 @@ class SecurityTests(unittest.IsolatedAsyncioTestCase):
             "message",
         )
 
+    def test_forwarded_targets_are_imported(self):
+        self.assertEqual(
+            main.forwarded_target({
+                "forward_origin": {
+                    "type": "channel", "message_id": 77,
+                    "chat": {"id": -100123, "username": "news"},
+                },
+            }),
+            ("message", "https://t.me/news/77"),
+        )
+        self.assertEqual(
+            main.forwarded_target({
+                "forward_origin": {
+                    "type": "user",
+                    "sender_user": {"id": 9, "username": "alice", "is_bot": False},
+                },
+            }),
+            ("user", "@alice"),
+        )
+
+    async def test_preview_without_sessions_is_syntax_only(self):
+        class EmptyPool:
+            @staticmethod
+            def names():
+                return []
+
+        preview = await report.preview_target(
+            EmptyPool(), "message", "https://t.me/news/77"
+        )
+        self.assertEqual(preview["status"], "syntax")
+        self.assertEqual(preview["kind"], "message")
+
     def test_unknown_report_menu_does_not_pick_arbitrary_reason(self):
         result = SimpleNamespace(options=[
             SimpleNamespace(text="Report by report id", option=b"meta"),

@@ -1296,7 +1296,8 @@ async def handle_message(msg: dict) -> None:
     if (user_id in settings.admins and forward.get("type") == "channel"
             and chat_id == user_id
             and forward["id"] != settings.log_channel_id
-            and binding.channel_id() is None):
+            and binding.channel_id() is None
+            and chat_id not in WAITING):
         await bind_channel(forward["id"], forward.get("title") or str(forward["id"]))
         return
 
@@ -1350,25 +1351,20 @@ async def handle_message(msg: dict) -> None:
     if kind is None:
         return
 
+    imported = forwarded_target(msg)
+    if imported is not None:
+        imported_kind, imported_target = imported
+        await queue_target_preview(chat_id, user_id, imported_kind,
+                                   imported_target)
+        return
+
     if not text or text.startswith("/"):
         WAITING[chat_id] = kind
         await api.call(http, "sendMessage", chat_id=chat_id,
                        text=ui.target_prompt(kind), parse_mode="HTML")
         return
 
-    if guard.protected(text):
-        log.info("target blocked by allowlist: %s", text)
-        await paint(chat_id, None, ui.protected_caption(), ui.TARGET_BUTTONS)
-        return
-
-    QUEUED[chat_id] = (report.kind_for_target(kind, text), text)
-    if kind == "au":
-        # eSafety has four separate portals; the type is chosen before the text
-        await api.send_menu(http, chat_id, settings.banner,
-                            ui.au_types_caption(), ui.AU_BUTTONS)
-        return
-    await api.send_menu(http, chat_id, settings.banner,
-                        ui.reason_caption(), ui.REASON_BUTTONS)
+    await queue_target_preview(chat_id, user_id, kind, text)
 
 
 async def bind_channel(chat_id: int, title: str) -> None:
@@ -1446,6 +1442,92 @@ async def start_monitor(chat_id: int, target: str, kind: str) -> None:
     events.watch_started(chat_id, entry["label"])
 
 
+def _channel_target(chat: dict, message_id: object = None) -> str:
+    username = str(chat.get("username") or "").strip().lstrip("@")
+    try:
+        msg_id = int(message_id)
+    except (TypeError, ValueError):
+        msg_id = 0
+    if username:
+        return f"https://t.me/{username}/{msg_id}" if msg_id else f"@{username}"
+    try:
+        chat_id = int(chat.get("id"))
+    except (TypeError, ValueError):
+        return ""
+    if msg_id:
+        internal = str(chat_id)[4:] if str(chat_id).startswith("-100") else str(abs(chat_id))
+        return f"https://t.me/c/{internal}/{msg_id}"
+    return str(chat_id)
+
+
+def forwarded_target(msg: dict) -> tuple[str, str] | None:
+    """Extract a reportable target from old and new Bot API forward fields."""
+    origin = msg.get("forward_origin") or {}
+    origin_type = origin.get("type")
+    if origin_type == "channel" or msg.get("forward_from_chat"):
+        chat = origin.get("chat") if origin_type == "channel" else msg.get("forward_from_chat")
+        if isinstance(chat, dict):
+            target = _channel_target(
+                chat,
+                origin.get("message_id") or msg.get("forward_from_message_id"),
+            )
+            if target:
+                return ("message" if "/" in target else "channel", target)
+
+    sender = None
+    if origin_type == "user":
+        sender = origin.get("sender_user")
+    if not isinstance(sender, dict):
+        sender = msg.get("forward_from")
+    if isinstance(sender, dict):
+        username = str(sender.get("username") or "").strip().lstrip("@")
+        if username:
+            target = f"@{username}"
+        elif sender.get("id") is not None:
+            target = str(sender["id"])
+        else:
+            target = ""
+        if target:
+            return ("bot" if sender.get("is_bot") else "user", target)
+    return None
+
+
+async def queue_target_preview(chat_id: int, user_id: int, kind: str,
+                               target: str) -> None:
+    target = (target or "").strip()
+    if guard.protected(target):
+        log.info("target blocked by allowlist: %s", target)
+        await paint(chat_id, None, ui.protected_caption(), ui.TARGET_BUTTONS)
+        return
+
+    resolved_kind = report.kind_for_target(kind, target)
+    probe = await api.call(http, "sendMessage", chat_id=chat_id,
+                           text="Проверяю цель…", parse_mode="HTML")
+    try:
+        async with session_lock:
+            preview = await asyncio.wait_for(
+                report.preview_target(pool, resolved_kind, target), timeout=8.0,
+            )
+    except asyncio.TimeoutError:
+        preview = {"target": target, "kind": resolved_kind,
+                   "status": "unavailable", "title": "—", "owner": "—"}
+    except Exception:
+        log.exception("target preview failed for %s", target)
+        preview = {"target": target, "kind": resolved_kind,
+                   "status": "unavailable", "title": "—", "owner": "—"}
+    finally:
+        try:
+            await api.call(http, "deleteMessage", chat_id=chat_id,
+                           message_id=probe["message_id"])
+        except Exception:
+            pass
+
+    preview["kind_label"] = ui.TARGET_LABELS.get(resolved_kind, resolved_kind)
+    QUEUED[chat_id] = (resolved_kind, target)
+    await api.send_menu(http, chat_id, settings.banner,
+                        ui.target_preview_caption(preview), ui.PREVIEW_BUTTONS)
+
+
 async def run_job(chat_id: int, target: str, kind: str, reason: str,
                   note: str = "") -> None:
     if http is None:
@@ -1501,6 +1583,7 @@ async def _run_job(chat_id: int, target: str, kind: str, reason: str,
                     else report.REASON_LABELS.get(reason, reason))
     events.report_started(chat_id, target, ui.TARGET_LABELS.get(kind, kind),
                           reason_label)
+    case_id = history.new_case_id()
 
     # a fresh bot-owned message: editing the user's own message is not allowed
     status = await api.call(http, "sendMessage", chat_id=chat_id,
@@ -1564,17 +1647,19 @@ async def _run_job(chat_id: int, target: str, kind: str, reason: str,
 
     label = (ui.AU_LABELS.get(reason) if kind == "au"
              else report.REASON_LABELS.get(reason, "\u0414\u0440\u0443\u0433\u043e\u0435"))
-    await edit(ui.summary_text(result, label))
+    await edit(ui.summary_text(result, label, case_id))
 
     try:
         path = write_log(target, kind, reason, result,
-                         detailed=chat_id in settings.admins)
-        await api.send_document(http, chat_id, path, caption="\U0001f4cb <b>\u041e\u0442\u0447\u0451\u0442</b>")
+                         detailed=chat_id in settings.admins,
+                         case_id=case_id)
+        await api.send_document(http, chat_id, path,
+                                caption=f"\U0001f4cb <b>Отчёт {case_id}</b>")
     except Exception:
         log.exception("log delivery failed for chat %s", chat_id)
 
     try:
-        history.add(chat_id, target, kind, reason, note, result)
+        history.add(chat_id, target, kind, reason, note, result, case_id)
     except Exception:
         log.exception("history write failed for chat %s", chat_id)
 
@@ -1584,13 +1669,14 @@ async def _run_job(chat_id: int, target: str, kind: str, reason: str,
 
 
 def write_log(target: str, kind: str, reason: str, result: dict,
-              detailed: bool = False) -> Path:
+              detailed: bool = False, case_id: str = "") -> Path:
     settings.logs_dir.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     path = settings.logs_dir / f"report_{stamp}.txt"
 
     lines = [
         "ARCH V3 — отчёт об обработке",
+        f"Case ID: {case_id}" if case_id else "",
         f"Время: {datetime.now():%d.%m.%Y %H:%M:%S}",
         f"Объект: {ui.TARGET_LABELS.get(kind, kind)}",
         f"Цель: {target}",
@@ -1608,7 +1694,8 @@ def write_log(target: str, kind: str, reason: str, result: dict,
         mark = "ok" if entry["ok"] else f"ошибка: {entry['error']}"
         lines.append(f"{name}  {mark}")
 
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    path.write_text("\n".join(line for line in lines if line) + "\n",
+                    encoding="utf-8")
     return path
 
 
@@ -1907,6 +1994,30 @@ async def handle_callback(cb: dict) -> None:
             return
         await run_job(chat_id, entry["target"], entry["kind"],
                       entry.get("reason", ""), entry.get("note", ""))
+        return
+
+    if data == "preview:confirm":
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        entry = QUEUED.get(chat_id)
+        if entry is None:
+            await edit(ui.target_caption(), ui.TARGET_BUTTONS)
+            return
+        kind, _target = entry
+        if kind == "au":
+            await edit(ui.au_types_caption(), ui.AU_BUTTONS)
+        else:
+            await edit(ui.reason_caption(), ui.REASON_BUTTONS)
+        return
+
+    if data == "preview:change":
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        entry = QUEUED.pop(chat_id, None)
+        if entry is None:
+            await edit(ui.target_caption(), ui.TARGET_BUTTONS)
+            return
+        WAITING[chat_id] = entry[0]
+        await edit(ui.target_prompt(entry[0]),
+                   ((("← Назад", "menu:targets", None),),))
         return
 
     if data == "menu:start":

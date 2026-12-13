@@ -150,6 +150,64 @@ class SessionPool:
         )
 
 
+def _preview_label(value) -> str:
+    username = getattr(value, "username", None)
+    if username:
+        return f"@{username}"
+    return (getattr(value, "title", None)
+            or getattr(value, "first_name", None)
+            or getattr(value, "last_name", None)
+            or str(getattr(value, "id", "")))
+
+
+async def preview_target(pool: SessionPool, kind: str, target: str) -> dict:
+    """Resolve one target for the confirmation screen without reporting it."""
+    resolved_kind = kind_for_target(kind, target)
+    preview = {
+        "target": str(target or "")[:500],
+        "kind": resolved_kind,
+        "status": "syntax",
+        "title": normalise(target),
+        "owner": "—",
+    }
+    if resolved_kind in ("web", "au"):
+        return preview
+    names = pool.names()
+    if not names:
+        return preview
+
+    try:
+        async with pool.client(names[0]) as client:
+            if resolved_kind == "message":
+                reference = message_reference(target)
+                if reference is None:
+                    preview["status"] = "missing"
+                    return preview
+                chat_ref, msg_id = reference
+                message = await client.get_messages(chat_ref, msg_id)
+                if message is None or getattr(message, "empty", False):
+                    preview["status"] = "missing"
+                    return preview
+                chat = getattr(message, "chat", None)
+                owner = (getattr(message, "from_user", None)
+                         or getattr(message, "sender_chat", None))
+                preview["title"] = _preview_label(chat) if chat else chat_ref
+                preview["owner"] = _preview_label(owner) if owner else "—"
+            elif resolved_kind in ("channel", "group"):
+                chat = await client.get_chat(normalise(target))
+                preview["title"] = _preview_label(chat)
+                preview["owner"] = _preview_label(chat)
+            else:
+                user = await client.get_users(normalise(target))
+                preview["title"] = _preview_label(user)
+                preview["owner"] = _preview_label(user)
+        preview["status"] = "ok"
+    except Exception as exc:
+        log.info("target preview failed for %r: %s", target, type(exc).__name__)
+        preview["status"] = "unavailable"
+    return preview
+
+
 # messages.report works in two/three steps. With an empty option the server
 # returns a menu of MessageReportOption objects; option is an opaque token from
 # that menu, not a literal reason name. A made-up token gives OPTION_INVALID.

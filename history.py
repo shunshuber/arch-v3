@@ -44,6 +44,11 @@ def _save(data: dict) -> None:
     state_store.write_json(FILE, data, validator=_valid)
 
 
+def new_case_id() -> str:
+    """Return the public identifier shown to the user for one operation."""
+    return f"ARCH-{uuid.uuid4().hex[:8].upper()}"
+
+
 def add(
     user_id: int,
     target: str,
@@ -51,12 +56,13 @@ def add(
     reason: str,
     note: str,
     result: dict,
+    case_id: str | None = None,
 ) -> dict:
     """Store a completed operation and return the stored entry."""
     data = _load()
     key = str(int(user_id))
     entry = {
-        "id": uuid.uuid4().hex[:10],
+        "id": str(case_id or new_case_id())[:24],
         "ts": round(time.time(), 3),
         "target": str(target or "")[:500],
         "kind": str(kind or "")[:32],
