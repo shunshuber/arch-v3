@@ -1854,7 +1854,7 @@ async def handle_callback(cb: dict) -> None:
 
     if data == "cat:regs":
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
-        await edit(ui.regulators_caption(), ui.REG_BUTTONS)
+        await show_premium(chat_id, user_id, message_id)
         return
 
     if data == "menu:targets":
@@ -1942,7 +1942,7 @@ async def handle_callback(cb: dict) -> None:
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
         entry = QUEUED.pop(chat_id, None)
         if entry is None:
-            await edit(ui.regulators_caption(), ui.REG_BUTTONS)
+            await show_premium(chat_id, user_id, message_id)
             return
         kind, target = entry
         READY[chat_id] = (kind, target, code)

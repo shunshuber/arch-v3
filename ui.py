@@ -31,14 +31,13 @@ BUTTONS: tuple[Row, ...] = (
 
 
 CATEGORY_BUTTONS: tuple[Row, ...] = (
-    (("\U0001f4e6 \u0411\u0430\u0437\u043e\u0432\u044b\u0435", "cat:basic", "primary"),),
-    (("\U0001f48e \u041f\u0440\u0435\u043c\u0438\u0443\u043c", "cat:premium", "primary"),),
-    (("\U0001f1e6\U0001f1fa \u0420\u0435\u0433\u0443\u043b\u044f\u0442\u043e\u0440\u044b", "cat:regs", "primary"),),
+    (("\U0001f4e6 \u0411\u0430\u0437\u043e\u0432\u044b\u0435", "cat:basic", "primary"),
+     ("\U0001f48e \u041f\u0440\u0435\u043c\u0438\u0443\u043c", "cat:premium", "primary")),
     (("\u2190 \u041d\u0430\u0437\u0430\u0434", "menu:home", None),),
 )
 
 # registry of methods that are sold separately from the base term
-PREMIUM_KINDS: frozenset[str] = frozenset({"web"})
+PREMIUM_KINDS: frozenset[str] = frozenset({"web", "au"})
 
 PREMIUM_OFFER = (
     "<blockquote>\U0001f48e <b>\u041f\u0440\u0435\u043c\u0438\u0443\u043c</b></blockquote>\n\n"
@@ -99,6 +98,7 @@ AU_LABELS: dict[str, str] = {
 
 PREMIUM_BUTTONS: tuple[Row, ...] = (
     (("\U0001f310 Web", "rep:web", "primary"),),
+    (("\U0001f1e6\U0001f1fa AU Report", "rep:au", "primary"),),
     (("\U0001f48e \u041f\u0440\u043e\u0434\u043b\u0438\u0442\u044c \u041f\u0440\u0435\u043c\u0438\u0443\u043c", "prem:shop", None),),
     (("\u2190 \u041d\u0430\u0437\u0430\u0434", "menu:start", None),),
 )
