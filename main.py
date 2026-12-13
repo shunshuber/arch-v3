@@ -155,6 +155,13 @@ async def member_of_log_channel(user_id: int, *, refresh: bool = False) -> bool:
     return await log_access.allowed(http, user_id, refresh=refresh)
 
 
+async def channels_allowed(user_id: int, *, refresh: bool = False) -> bool:
+    """Both mandatory channels must be joined before the bot opens."""
+    if not await permitted(user_id, refresh=refresh):
+        return False
+    return await member_of_log_channel(user_id, refresh=refresh)
+
+
 async def paint(chat_id: int, message_id: int | None, caption: str, buttons) -> None:
     if http is None:
         return
@@ -842,6 +849,71 @@ async def watch_join2(chat_id: int, user_id: int, message_id: int, link: str) ->
             GATE2_TASKS.pop(user_id, None)
 
 
+async def issue_invites(chat_id: int, user_id: int) -> None:
+    """Issue both mandatory channel links in one action."""
+    if http is None:
+        return
+    first = await access.issue(http, user_id)
+    second = await log_access.issue(http, user_id)
+    if not first or not second:
+        if first:
+            await access.revoke(http, first)
+        if second:
+            await log_access.revoke(http, second)
+        await api.call(http, "sendMessage", chat_id=chat_id,
+                       text=ui.gate_unavailable(), parse_mode="HTML")
+        return
+    messages = []
+    try:
+        for link in (first, second):
+            sent = await api.send_invite(http, chat_id, ui.gate_link(link), link)
+            messages.append(sent["message_id"])
+    except Exception:
+        log.exception("mandatory invite delivery failed for %s", user_id)
+        await access.revoke(http, first)
+        await log_access.revoke(http, second)
+        return
+    await access.revoke_later(http, first, gating.INVITE_TTL)
+    await log_access.revoke_later(http, second, gating.INVITE_TTL)
+    previous = GATE_TASKS.pop(user_id, None)
+    if previous:
+        previous.cancel()
+    previous = GATE2_TASKS.pop(user_id, None)
+    if previous:
+        previous.cancel()
+    GATE_TASKS[user_id] = asyncio.create_task(
+        watch_both_channels(chat_id, user_id, messages, first, second)
+    )
+
+
+async def watch_both_channels(
+    chat_id: int, user_id: int, messages: list[int], first: str, second: str
+) -> None:
+    """Unlock only after both membership checks pass."""
+    try:
+        for _ in range(GATE_WINDOW // GATE_POLL):
+            await asyncio.sleep(GATE_POLL)
+            if not await channels_allowed(user_id, refresh=True):
+                continue
+            await access.revoke(http, first)
+            await log_access.revoke(http, second)
+            for message_id in messages:
+                try:
+                    await api.edit_text(http, chat_id, message_id, ui.gate_opened())
+                except Exception:
+                    pass
+            if subs.active(user_id):
+                await show_menu(chat_id)
+            else:
+                await show_paywall(chat_id, user_id)
+            return
+    except asyncio.CancelledError:
+        raise
+    finally:
+        if GATE_TASKS.get(user_id) is asyncio.current_task():
+            GATE_TASKS.pop(user_id, None)
+
+
 # --------------------------------------------------------------------------
 # admin console
 # --------------------------------------------------------------------------
@@ -1076,12 +1148,8 @@ async def handle_message(msg: dict) -> None:
     if fresh:
         await apply_referral(user_id)
 
-    if not await permitted(user_id):
+    if not await channels_allowed(user_id):
         await show_gate(chat_id)
-        return
-
-    if not await member_of_log_channel(user_id):
-        await show_gate2(chat_id)
         return
 
     if user_id in settings.admins and msg.get("document"):
@@ -1503,10 +1571,7 @@ async def captcha_callback(cb: dict, chat_id: int, user_id: int,
     captcha.mark(user_id)
     await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"],
                    text="Готово.")
-    if await permitted(user_id):
-        if not await member_of_log_channel(user_id):
-            await show_gate2(chat_id, message_id)
-            return
+    if await channels_allowed(user_id):
         fresh = user_id not in users.all_ids()
         users.touch(user_id)
         metrics.touch(user_id)
@@ -1615,21 +1680,18 @@ async def handle_callback(cb: dict) -> None:
         return
 
     # the gate's own buttons must work before membership is confirmed
-    if data == "gate:join":
+    if data in ("gate:join", "logate:join", "gates:join"):
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
-        await issue_invite(chat_id, user_id)
+        await issue_invites(chat_id, user_id)
         return
 
-    if data == "gate:check":
-        ok = await permitted(user_id, refresh=True)
+    if data in ("gate:check", "logate:check", "gates:check"):
+        ok = await channels_allowed(user_id, refresh=True)
         await api.call(
             http, "answerCallbackQuery", callback_query_id=cb["id"],
-            text="Доступ открыт." if ok else "Подписка пока не найдена.",
+            text="Оба канала подтверждены." if ok else "Нужна подписка на оба канала.",
         )
         if ok:
-            if not await member_of_log_channel(user_id, refresh=True):
-                await show_gate2(chat_id, message_id)
-                return
             if subs.active(user_id):
                 await show_menu(chat_id, message_id)
             else:
@@ -1638,37 +1700,9 @@ async def handle_callback(cb: dict) -> None:
             await show_gate(chat_id, message_id)
         return
 
-    if data == "logate:join":
-        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
-        await issue_invite2(chat_id, user_id)
-        return
-
-    if data == "logate:check":
-        ok = await member_of_log_channel(user_id, refresh=True)
-        await api.call(
-            http, "answerCallbackQuery", callback_query_id=cb["id"],
-            text="Доступ открыт." if ok else "Подписка пока не найдена.",
-        )
-        if ok:
-            if not await permitted(user_id, refresh=True):
-                await show_gate(chat_id, message_id)
-                return
-            if subs.active(user_id):
-                await show_menu(chat_id, message_id)
-            else:
-                await show_paywall(chat_id, user_id, message_id)
-        else:
-            await show_gate2(chat_id, message_id)
-        return
-
-    if not await permitted(user_id):
+    if not await channels_allowed(user_id):
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
         await show_gate(chat_id, message_id)
-        return
-
-    if not await member_of_log_channel(user_id):
-        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
-        await show_gate2(chat_id, message_id)
         return
 
     # payment screens stay reachable until the subscription is live
