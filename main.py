@@ -21,6 +21,7 @@ from pathlib import Path
 from aiohttp import ClientSession, ClientTimeout
 
 import billing
+import complaint
 import backups
 import binding
 import captcha
@@ -1899,20 +1900,31 @@ async def handle_callback(cb: dict) -> None:
         kind, target, reason = entry
         wait_msg = await api.call(http, "sendMessage", chat_id=chat_id,
                                   text="⏳ Генерирую текст жалобы...", parse_mode="HTML")
-        async with session_lock:
-            generated = await report.generate_note(pool, target, kind, reason)
+        GENERATED.pop(chat_id, None)
+        error = "Не удалось получить текст сообщения."
+        generated = ""
+        try:
+            async with session_lock:
+                generated = await report.generate_note(pool, target, kind, reason)
+        except complaint.DraftError as exc:
+            error = str(exc)
+        except Exception as exc:
+            log.warning("Draft preview failed: %s", type(exc).__name__)
+            error = "Внутренняя ошибка предпросмотра."
         try:
             await api.call(http, "deleteMessage", chat_id=chat_id,
                            message_id=wait_msg["message_id"])
         except Exception:
             pass
+        if READY.get(chat_id) is not entry:
+            return
         if not generated:
             AWAIT_NOTE.add(chat_id)
             await api.send_prompt(http, chat_id,
                                   ui.note_prompt(),
                                   ui.note_buttons(notes.items(user_id)))
             await api.call(http, "sendMessage", chat_id=chat_id,
-                           text="⚠️ Не удалось сгенерировать. Попробуйте ещё раз или введите текст.")
+                           text=sanitize(f"{error} Ничего не отправлено.", limit=300))
             return
         GENERATED[chat_id] = generated
         AWAIT_NOTE.discard(chat_id)

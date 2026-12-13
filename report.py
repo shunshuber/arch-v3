@@ -357,24 +357,9 @@ async def run(
     peer_ref = normalise(target)
     raw_note = (note or "").strip()
 
-    generated = ""
-    if not raw_note and kind == "message":
-        message_text = await _fetch_message_text(pool, target)
-        if message_text:
-            generated = await complaint.generate(
-                message_text,
-                reason=reason_key,
-            )
-        else:
-            log.warning("message content unavailable; no generated complaint")
-        if generated:
-            log.info("message complaint generated (%s chars)", len(generated))
-            result["complaint"] = generated
-
     # several variants separated by a --- line are rotated one per session, so a
     # run does not look like the same paragraph pasted from nine accounts
-    source_note = raw_note or generated
-    variants = [chunk.strip()[:900] for chunk in re.split(r"\n\s*-{3,}\s*\n", source_note)
+    variants = [chunk.strip()[:900] for chunk in re.split(r"\n\s*-{3,}\s*\n", raw_note)
                 if chunk.strip()]
     default_note = REASON_NOTES[reason_key]
     reason = reason_for(reason_key)

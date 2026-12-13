@@ -63,11 +63,16 @@ def _user_prompt(message_text: str, reason: str = "") -> str:
     return "\n\n".join(parts)
 
 
+class DraftError(Exception):
+    """Only fixed, user-facing messages; never include provider response bodies."""
+
+
 async def generate(message_text: str, reason: str = "") -> str:
-    """Return a complaint text, or empty string when generation is unavailable."""
+    if not message_text.strip():
+        raise DraftError("Нет текста для предпросмотра.")
     key = getattr(settings, "groq_key", "") or ""
     if not key:
-        return ""
+        raise DraftError("Генерация не настроена.")
     payload = {
         "model": MODEL,
         "messages": [
@@ -84,24 +89,30 @@ async def generate(message_text: str, reason: str = "") -> str:
     try:
         async with aiohttp.ClientSession(timeout=TIMEOUT) as session:
             async with session.post(GROQ_URL, json=payload, headers=headers) as resp:
-                data = await resp.json(content_type=None)
                 if resp.status != 200:
-                    log.warning("groq %s: %s", resp.status, str(data)[:300])
-                    return ""
-    except Exception as exc:
-        log.warning("groq request failed: %s", exc)
-        return ""
+                    raise DraftError(f"Groq отклонил запрос (HTTP {resp.status}).")
+                data = await resp.json(content_type=None)
+    except TimeoutError:
+        raise DraftError("Истекло время ожидания ответа Groq.") from None
+    except aiohttp.ClientError:
+        raise DraftError("Ошибка соединения с Groq.") from None
+    except ValueError:
+        raise DraftError("Groq вернул некорректный JSON.") from None
 
     try:
-        text = data["choices"][0]["message"]["content"] or ""
-    except Exception:
-        log.warning("groq unexpected payload: %s", str(data)[:300])
-        return ""
+        choice = data["choices"][0]
+        if choice.get("finish_reason") == "length":
+            raise DraftError("Groq вернул незавершённый текст.")
+        text = choice["message"]["content"]
+    except (AttributeError, KeyError, IndexError, TypeError):
+        raise DraftError("Неожиданный формат ответа Groq.") from None
+    if not isinstance(text, str) or not text.strip():
+        raise DraftError("Groq вернул пустой ответ.")
 
     cleaned = _sanitize(text)
     if len(cleaned) < 20:
-        return ""
+        raise DraftError("После очистки ответа осталось слишком мало текста.")
     if cleaned.casefold() == REFERENCE_TEXT.casefold():
         log.warning("groq returned the reference template instead of generated text")
-        return ""
+        raise DraftError("Модель повторила шаблон. Черновик отклонён.")
     return cleaned
