@@ -7,13 +7,12 @@ keyboard stays readable.
 """
 from __future__ import annotations
 
-import json
 import logging
-import os
 import re
 import time
 
 from config import settings
+import state_store
 
 log = logging.getLogger("notes")
 
@@ -25,24 +24,14 @@ MIN_LEN = 3
 
 
 def _load() -> dict:
-    try:
-        data = json.loads(FILE.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {"users": {}}
-    except Exception as exc:
-        log.warning("notes.json unreadable: %s", exc)
-        return {"users": {}}
+    data = state_store.read_json(FILE, lambda: {"users": {}},
+                                 validator=lambda d: isinstance(d.get("users", {}), dict))
     users = data.get("users") if isinstance(data, dict) else None
     return {"users": users} if isinstance(users, dict) else {"users": {}}
 
 
 def _save(data: dict) -> None:
-    tmp = FILE.with_name(FILE.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8", newline="") as fh:
-        json.dump(data, fh, ensure_ascii=False, indent=1)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, FILE)
+    state_store.write_json(FILE, data)
 
 
 def _title(text: str) -> str:

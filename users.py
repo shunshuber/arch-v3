@@ -12,10 +12,10 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import time
 
 from config import settings
+import state_store
 
 log = logging.getLogger("users")
 
@@ -24,23 +24,11 @@ LEGACY = settings.root / "refs.json"
 
 
 def load() -> dict:
-    try:
-        data = json.loads(FILE.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except FileNotFoundError:
-        return {}
-    except Exception as exc:
-        log.warning("users.json unreadable: %s", exc)
-        return {}
+    return state_store.read_json(FILE, validator=lambda d: isinstance(d.get("users", {}), dict))
 
 
 def _save(data: dict) -> None:
-    tmp = FILE.with_name(FILE.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8", newline="") as fh:
-        json.dump(data, fh, ensure_ascii=False, indent=1)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, FILE)
+    state_store.write_json(FILE, data)
 
 
 def migrate() -> int:

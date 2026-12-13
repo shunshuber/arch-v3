@@ -7,16 +7,16 @@ bot. State is polled; no webhook endpoint is exposed by the runner.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-import os
 import time
+import uuid
 from typing import Any
 
 import aiohttp
 
 import subs
 import ui
+import state_store
 from config import settings
 
 log = logging.getLogger("xrocket")
@@ -47,20 +47,11 @@ def _headers() -> dict[str, str]:
 
 
 def _load() -> dict:
-    try:
-        data = json.loads(PENDING_FILE.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except FileNotFoundError:
-        return {}
-    except Exception as exc:
-        log.warning("xrocket_pending unreadable: %s", exc)
-        return {}
+    return state_store.read_json(PENDING_FILE, validator=state_store.records)
 
 
 def _save(data: dict) -> None:
-    tmp = PENDING_FILE.with_name(PENDING_FILE.name + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, PENDING_FILE)
+    state_store.write_json(PENDING_FILE, data, validator=state_store.records)
 
 
 async def rub_per_usd(session: aiohttp.ClientSession) -> float:
@@ -135,6 +126,12 @@ def _pick_url(data: dict) -> str:
 
 async def create_invoice(user_id: int, key: str, session: aiohttp.ClientSession,
                          rub: int | None = None) -> dict | None:
+    async with _lock:
+        return await _create_invoice(user_id, key, session, rub)
+
+
+async def _create_invoice(user_id: int, key: str, session: aiohttp.ClientSession,
+                          rub: int | None = None) -> dict | None:
     pl = subs.plan(key)
     if pl is None or not enabled():
         return None
@@ -153,7 +150,7 @@ async def create_invoice(user_id: int, key: str, session: aiohttp.ClientSession,
             return {"url": rec["url"], "amount": amount,
                     "label": pl["label"], "rub": base_rub}
 
-    client_id = f"sub-{key}-{user_id}-{int(now)}"
+    client_id = f"sub-{key}-{user_id}-{uuid.uuid4().hex}"
     body = {
         "priceAmount": f"{amount:.2f}",
         "priceCurrency": CURRENCY,
@@ -170,8 +167,6 @@ async def create_invoice(user_id: int, key: str, session: aiohttp.ClientSession,
         log.error("xrocket create failed: status=%s payload=%s", status, str(payload)[:300])
         return None
 
-    for old in [k for k, rec in pending.items() if now - float(rec.get("ts") or 0) > TTL * 6]:
-        pending.pop(old, None)
     pending[client_id] = {
         "uid": user_id, "plan": key, "amount_usd": amount,
         "amount_rub": base_rub, "invoice_id": inv_id,
@@ -191,7 +186,7 @@ async def _status(rec: dict, session: aiohttp.ClientSession) -> tuple[str, dict]
     else:
         params["clientInvoiceId"] = str(rec.get("client_id") or "")
     status, payload = await _api(session, "GET", "/api/v1/invoice", params=params)
-    if not isinstance(payload, dict) or status >= 400:
+    if not isinstance(payload, dict) or not 200 <= status < 300:
         return "wait", {}
     state = str(payload.get("status") or "").lower()
     if state in PAID:
@@ -211,8 +206,11 @@ async def _say(http: aiohttp.ClientSession, api, chat_id: int, text: str) -> Non
 
 def _settle(uid: int, rec: dict) -> None:
     key = str(rec.get("plan") or "")
-    if subs.plan(key):
-        subs.activate(uid, key, "crypto", float(rec.get("amount_rub") or 0), "RUB")
+    payment_id = str(rec.get("invoice_id") or rec.get("client_id") or "")
+    if not subs.plan(key) or not payment_id:
+        raise ValueError("invoice has no valid plan or payment identifier")
+    subs.activate(uid, key, "crypto", float(rec.get("amount_rub") or 0), "RUB",
+                  payment_id=payment_id)
 
 
 async def _paid(api, http: aiohttp.ClientSession, uid: int, rec: dict) -> None:
@@ -228,22 +226,17 @@ async def check_user(api, http: aiohttp.ClientSession, user_id: int) -> bool:
         return False
     async with _lock:
         pending = _load()
-        now = time.time()
         changed = False
         paid = False
         for rec_id, rec in list(pending.items()):
             if int(rec.get("uid") or 0) != user_id:
                 continue
-            age = now - float(rec.get("ts") or 0)
-            if age > TTL:
-                pending.pop(rec_id, None)
-                changed = True
-                continue
             state, _ = await _status(rec, http)
             if state == "paid":
+                _settle(user_id, rec)
                 pending.pop(rec_id, None)
                 changed = True
-                _settle(user_id, rec)
+                _save(pending)
                 paid = True
                 await _paid(api, http, user_id, rec)
             elif state == "dead":
@@ -261,20 +254,15 @@ async def poll_once(api, http: aiohttp.ClientSession) -> None:
         pending = _load()
         if not pending:
             return
-        now = time.time()
         changed = False
         for rec_id, rec in list(pending.items()):
-            age = now - float(rec.get("ts") or 0)
-            if age > TTL:
-                pending.pop(rec_id, None)
-                changed = True
-                continue
             state, _ = await _status(rec, http)
             if state == "paid":
                 uid = int(rec.get("uid") or 0)
+                _settle(uid, rec)
                 pending.pop(rec_id, None)
                 changed = True
-                _settle(uid, rec)
+                _save(pending)
                 await _paid(api, http, uid, rec)
                 log.info("xrocket paid: uid=%s plan=%s inv=%s", uid, rec.get("plan"), rec.get("invoice_id"))
             elif state == "dead":

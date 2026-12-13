@@ -9,9 +9,7 @@ confirmed by polling its status or by the kopeck tail in the sum the payer sent.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-import os
 import time
 import uuid
 
@@ -19,13 +17,14 @@ import aiohttp
 
 import subs
 import ui
+import state_store
 from config import settings
 
 log = logging.getLogger("billing")
 
 PENDING_FILE = settings.root / "ct_pending.json"
 CT_API = "https://api.cloudtips.ru/api"
-CT_TTL = 20 * 60          # an unpaid link stops being checked after 20 min
+CT_TTL = 20 * 60          # link reuse window; unresolved invoices stay reconcilable
 CT_POLL = 10
 CT_DEAD = {"fail", "failed", "expired", "canceled", "cancelled"}
 
@@ -43,7 +42,7 @@ def kopeck_tail(user_id: int) -> int:
 
 
 def card_amount(user_id: int, key: str, rub: int | None = None) -> float:
-    """Plan price with the user's kopeck tail: no two payers send the same sum.
+    """Plan price with a kopeck tail; collisions are rejected at settlement.
 
     rub carries the already discounted base when a promo code is active.
     """
@@ -63,20 +62,11 @@ def _headers() -> dict[str, str]:
 
 
 def _load_pending() -> dict:
-    try:
-        data = json.loads(PENDING_FILE.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except FileNotFoundError:
-        return {}
-    except Exception as exc:
-        log.warning("ct_pending unreadable: %s", exc)
-        return {}
+    return state_store.read_json(PENDING_FILE, validator=state_store.records)
 
 
 def _save_pending(data: dict) -> None:
-    tmp = PENDING_FILE.with_name(PENDING_FILE.name + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, PENDING_FILE)
+    state_store.write_json(PENDING_FILE, data, validator=state_store.records)
 
 
 async def _say(http: aiohttp.ClientSession, api, chat_id: int, text: str) -> None:
@@ -97,7 +87,7 @@ async def stars_paid(api, http: aiohttp.ClientSession, msg: dict,
     payload = payment.get("invoice_payload") or ""
     parts = payload.split(":")
     uid, key = 0, ""
-    if len(parts) >= 3 and parts[0] == "sub":
+    if len(parts) == 3 and parts[0] in ("sub", "star"):
         key = parts[1]
         try:
             uid = int(parts[2])
@@ -105,11 +95,13 @@ async def stars_paid(api, http: aiohttp.ClientSession, msg: dict,
             uid = 0
     pl = subs.plan(key) if key else None
     amount = float(payment.get("total_amount") or 0)
-    if pl is None or not uid:
+    charge = str(payment.get("telegram_payment_charge_id") or "")
+    if (pl is None or uid <= 0 or not charge or payment.get("currency") != "XTR"
+            or amount < subs.stars_price(key)):
         log.warning("stars payload broken: %r", payload)
         await _say(http, api, chat_id, ui.sub_paid_broken())
         return
-    subs.activate(uid, key, "stars", amount, "XTR")
+    subs.activate(uid, key, "stars", amount, "XTR", payment_id=charge)
     log.info("stars paid: uid=%s plan=%s amount=%s charge=%s", uid, key, amount,
              payment.get("telegram_payment_charge_id"))
     _, label = subs.status(uid)
@@ -176,6 +168,11 @@ async def _card_status(sid: str) -> str:
 
 
 async def card_invoice(user_id: int, key: str, rub: int | None = None) -> dict | None:
+    async with _lock:
+        return await _card_invoice(user_id, key, rub)
+
+
+async def _card_invoice(user_id: int, key: str, rub: int | None = None) -> dict | None:
     pl = subs.plan(key)
     if pl is None:
         return None
@@ -197,9 +194,6 @@ async def card_invoice(user_id: int, key: str, rub: int | None = None) -> dict |
     # keyed by invoice, not by user: an old link stays payable, and its
     # payment must still be found instead of overwritten by a newer one
     ref = sid or f"txn{txn}"
-    for old in [k for k, rec in pending.items()
-                if now - float(rec.get("ts") or 0) > CT_TTL]:
-        pending.pop(old, None)
     pending[ref] = {"uid": user_id, "plan": key, "amount": amount,
                     "txn": txn, "sid": sid, "url": url, "ts": now}
     _save_pending(pending)
@@ -213,8 +207,6 @@ def waiting(api_ts: float | None = None) -> list[dict]:
     rows = []
     for rec in _load_pending().values():
         age = now - float(rec.get("ts") or 0)
-        if age > CT_TTL:
-            continue
         rows.append({"uid": int(rec.get("uid") or 0),
                      "plan": str(rec.get("plan") or ""),
                      "amount": float(rec.get("amount") or 0),
@@ -225,16 +217,13 @@ def waiting(api_ts: float | None = None) -> list[dict]:
 def find_by_amount(amount: float) -> tuple[str, dict] | None:
     """Resolve a payment by its exact sum: the kopeck tail names the payer.
 
-    Only a live, unique match counts — an expired invoice or two open records
-    with the same kopecks mean the sum says nothing, and guessing would grant
-    the subscription to the wrong person.
+    Only a unique unresolved match counts. Kopeck tails collide, so an
+    ambiguous amount must be reconciled by the operator, never guessed.
     """
     if not amount:
         return None
-    now = time.time()
     hits = [(ref, rec) for ref, rec in _load_pending().items()
-            if now - float(rec.get("ts") or 0) <= CT_TTL
-            and abs(float(rec.get("amount") or 0) - float(amount)) < 0.005]
+            if abs(float(rec.get("amount") or 0) - float(amount)) < 0.005]
     if len(hits) > 1:
         log.warning("card amount %s matches %s open invoices — settle by id",
                     amount, len(hits))
@@ -251,21 +240,24 @@ async def settle_amount(api, http: aiohttp.ClientSession,
             return None
         ref, rec = found
         pending = _load_pending()
+        uid = int(rec.get("uid") or 0)
+        if uid <= 0:
+            raise ValueError("invalid invoice recipient")
+        await _paid(api, http, uid, {**rec, "ref": ref})
         pending.pop(ref, None)
         _save_pending(pending)
-    uid = int(rec.get("uid") or 0)
-    if not uid:
-        return None
     log.info("card payment matched by sum %s: uid=%s plan=%s", amount, uid,
              rec.get("plan"))
-    await _paid(api, http, uid, rec)
     return uid
 
 
 def _settle(uid: int, rec: dict) -> None:
     key = str(rec.get("plan") or "")
-    if subs.plan(key):
-        subs.activate(uid, key, "cloudtips", float(rec.get("amount") or 0), "RUB")
+    payment_id = str(rec.get("txn") or rec.get("sid") or rec.get("ref") or "")
+    if not subs.plan(key) or not payment_id:
+        raise ValueError("invoice has no valid plan or payment identifier")
+    subs.activate(uid, key, "cloudtips", float(rec.get("amount") or 0), "RUB",
+                  payment_id=payment_id)
 
 
 async def _paid(api, http: aiohttp.ClientSession, uid: int, rec: dict) -> None:
@@ -288,12 +280,12 @@ async def card_check(api, http: aiohttp.ClientSession, user_id: int) -> bool:
             sid = str(rec.get("sid") or rec.get("txn") or "")
             state = await _card_status(sid) if sid else "wait"
             if state == "success":
+                await _paid(api, http, user_id, {**rec, "ref": ref})
                 pending.pop(ref, None)
                 changed = True
-                if not paid:
-                    await _paid(api, http, user_id, rec)
-                    paid = True
-            elif state == "dead" or time.time() - float(rec.get("ts") or 0) > CT_TTL:
+                paid = True
+                _save_pending(pending)
+            elif state == "dead":
                 pending.pop(ref, None)
                 changed = True
         if changed:
@@ -309,18 +301,16 @@ async def _poll_once(api, http: aiohttp.ClientSession) -> None:
         changed = False
         for ref, rec in list(pending.items()):
             sid = str(rec.get("sid") or rec.get("txn") or "")
-            age = time.time() - float(rec.get("ts") or 0)
-            if not sid or age > CT_TTL:
-                pending.pop(ref, None)
-                changed = True
+            if not sid:
+                log.error("invoice %s has no provider identifier; retained for review", ref)
                 continue
             state = await _card_status(sid)
             if state == "success":
+                uid = int(rec.get("uid") or 0)
+                await _paid(api, http, uid, {**rec, "ref": ref})
                 pending.pop(ref, None)
                 changed = True
-                uid = int(rec.get("uid") or 0)
-                if uid:
-                    await _paid(api, http, uid, rec)
+                _save_pending(pending)
             elif state == "dead":
                 pending.pop(ref, None)
                 changed = True

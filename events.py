@@ -4,8 +4,8 @@ One recipient on purpose. The log channel is a room with other people in it and
 the subscriber notices are product behaviour; this is the pager — purchases,
 reports, watches, operator actions, restarts. The address comes from
 settings.feed_chat: a numeric id or a public username resolved once at startup.
-A username that cannot be resolved falls back to the first admin, so the feed
-never goes silent.
+An empty or unresolved destination disables the feed. Sensitive events never
+fall back to an implicit recipient.
 
 Delivery is fire-and-forget: an event must not delay the handler that caused it,
 and a broken feed must never break a payment.
@@ -49,10 +49,9 @@ def chat_id() -> int:
 async def resolve() -> int:
     """Turn settings.feed_chat into a numeric chat id once, at startup."""
     global _chat
-    fallback = settings.admins[0] if settings.admins else 0
+    _chat = 0
     raw = (settings.feed_chat or "").strip()
     if not raw:
-        _chat = fallback
         return _chat
     if raw.lstrip("-").isdigit():
         _chat = int(raw)
@@ -64,9 +63,7 @@ async def resolve() -> int:
         _chat = int(result["id"])
         log.info("feed: %s -> %s", name, _chat)
     except Exception as exc:
-        _chat = fallback
-        log.warning("feed: %s unresolved (%s), falling back to admin %s",
-                    name, exc, _chat)
+        log.warning("configured feed could not be resolved; delivery disabled (%s)", type(exc).__name__)
     return _chat
 
 
@@ -77,18 +74,7 @@ async def _deliver(body: str) -> None:
         await _api.call(_http, "sendMessage", chat_id=_chat, text=body,
                         parse_mode="HTML", disable_web_page_preview=True)
     except Exception as exc:
-        fallback = settings.admins[0] if settings.admins else 0
-        if fallback and fallback != _chat:
-            log.warning("feed send to %s failed (%s), trying admin %s",
-                        _chat, exc, fallback)
-            try:
-                await _api.call(_http, "sendMessage", chat_id=fallback,
-                                text=body, parse_mode="HTML",
-                                disable_web_page_preview=True)
-                return
-            except Exception:
-                pass
-        log.warning("feed delivery failed: %s", exc)
+        log.warning("feed delivery failed: %s", type(exc).__name__)
 
 
 def push(body: str) -> None:

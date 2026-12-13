@@ -8,10 +8,10 @@ GitHub Actions state cache).
 """
 from __future__ import annotations
 
-import json
 import logging
 
 from config import settings
+import state_store
 
 log = logging.getLogger("binding")
 
@@ -21,36 +21,18 @@ _state: dict = {"loaded": False, "id": 0, "title": "", "legacy": ""}
 
 
 def _save() -> None:
-    try:
-        PATH.write_text(
-            json.dumps(
-                {
-                    "id": _state["id"],
-                    "title": _state["title"],
-                    "legacy": _state["legacy"],
-                },
-                ensure_ascii=False,
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
-    except Exception:
-        log.exception("channel.json write failed")
+    state_store.write_json(PATH, {"id": _state["id"], "title": _state["title"],
+                                  "legacy": _state["legacy"]})
 
 
 def _load() -> None:
     if _state["loaded"]:
         return
+    data = state_store.read_json(PATH, validator=lambda d: isinstance(d.get("id", 0), int))
+    _state["id"] = int(data.get("id") or 0)
+    _state["title"] = str(data.get("title") or "")
+    _state["legacy"] = str(data.get("legacy") or "")
     _state["loaded"] = True
-    if not PATH.exists():
-        return
-    try:
-        data = json.loads(PATH.read_text(encoding="utf-8"))
-        _state["id"] = int(data.get("id") or 0)
-        _state["title"] = str(data.get("title") or "")
-        _state["legacy"] = str(data.get("legacy") or "")
-    except Exception:
-        log.warning("channel.json is unreadable, gate stays unbound")
 
 
 def channel_id() -> int | None:

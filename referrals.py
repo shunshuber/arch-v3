@@ -6,12 +6,12 @@ invites grants +1 day and is credited so it is never granted twice.
 """
 from __future__ import annotations
 
-import json
 import logging
 import time
 from pathlib import Path
 
 from config import settings
+import state_store
 
 log = logging.getLogger("referrals")
 
@@ -25,15 +25,8 @@ def _empty() -> dict:
 
 
 def _load() -> dict:
-    try:
-        data = json.loads(REFS_FILE.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return _empty()
-    except Exception as exc:
-        log.warning("refs.json unreadable: %s", exc)
-        return _empty()
-    if not isinstance(data, dict):
-        return _empty()
+    data = state_store.read_json(REFS_FILE, _empty, validator=lambda d: all(
+        isinstance(d.get(k, {}), dict) for k in ("referrer", "stats")))
     data.setdefault("referrer", {})
     data.setdefault("stats", {})
     if not isinstance(data["referrer"], dict):
@@ -44,9 +37,7 @@ def _load() -> dict:
 
 
 def _save(data: dict) -> None:
-    tmp = REFS_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(REFS_FILE)
+    state_store.write_json(REFS_FILE, data)
 
 
 def parse_ref(payload: str) -> int | None:

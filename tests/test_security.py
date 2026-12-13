@@ -1,0 +1,510 @@
+"""Offline regression tests. No real credentials, accounts or payment traffic."""
+from __future__ import annotations
+
+import atexit
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+import json
+import importlib
+import os
+from pathlib import Path
+import platform
+import sys
+import tarfile
+import tempfile
+import time
+import unittest
+from unittest.mock import AsyncMock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+platform.uname()  # Cache Windows platform metadata before denying subprocesses.
+importlib.import_module("aiohttp")
+importlib.import_module("pyrogram")
+
+_bootstrap = tempfile.TemporaryDirectory(prefix="arch-security-import-")
+atexit.register(_bootstrap.cleanup)
+os.environ.update(BOT_TOKEN="offline-test-token", ADMIN_IDS="1",
+                  DATA_DIR=_bootstrap.name, LOG_CHAT_ID="", LOG_FEED="",
+                  CASHIER_TOKEN="", CLOUDTIPS_LAYOUT="", XROCKET_API_KEY="",
+                  PYTHONDONTWRITEBYTECODE="1")
+
+
+def deny_external_io(event, args):
+    # Windows implements socketpair with a loopback connection for asyncio's
+    # internal wake-up pipe. This is not application network traffic.
+    if event == "socket.connect":
+        caller = sys._getframe(1)
+        if caller.f_code.co_name == "socketpair" and Path(caller.f_code.co_filename).name == "socket.py":
+            return
+    if event in ("socket.connect", "socket.getaddrinfo", "subprocess.Popen"):
+        raise RuntimeError("network and child processes are disabled in security tests")
+
+
+sys.addaudithook(deny_external_io)
+with patch("dotenv.load_dotenv", return_value=False):
+    import backups
+    import billing
+    import binding
+    import captcha
+    import cashier
+    import config
+    import events
+    import gate
+    import main
+    import metrics
+    import notes
+    import promos
+    import referrals
+    import state_store
+    import subs
+    import users
+    import xrocket
+
+BASE_SETTINGS = config.settings
+
+
+class FakeAPI:
+    def __init__(self):
+        self.calls = []
+
+    async def call(self, http, method, **kwargs):
+        self.calls.append((method, kwargs))
+        return {"message_id": 1}
+
+
+class SecurityTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="arch-security-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.settings = replace(BASE_SETTINGS, root=self.root,
+                                sessions_dir=self.root / "sessions", logs_dir=self.root / "logs",
+                                xrocket_key="offline-key", cloudtips_layout="offline-layout")
+        modules = (billing, binding, captcha, cashier, events, main, metrics,
+                   notes, promos, referrals, subs, users, xrocket)
+        for module in modules:
+            self.start_patch(patch.object(module, "settings", self.settings))
+        for module, attribute, filename in (
+            (subs, "SUBS_FILE", "subs.json"), (subs, "LEDGER_FILE", "payments.jsonl"),
+            (subs, "FOREVER_FILE", "forever.json"), (billing, "PENDING_FILE", "ct_pending.json"),
+            (xrocket, "PENDING_FILE", "xrocket_pending.json"),
+            (cashier, "USED_FILE", "stars_used.json"), (cashier, "PENDING_FILE", "stars_pending.json"),
+            (binding, "PATH", "channel.json"), (captcha, "PATH", "verified.json"),
+            (users, "FILE", "users.json"), (users, "LEGACY", "refs.json"),
+            (notes, "FILE", "notes.json"), (promos, "FILE", "promos.json"),
+            (referrals, "REFS_FILE", "refs.json"), (metrics, "FILE", "metrics.json"),
+        ):
+            self.start_patch(patch.object(module, attribute, self.root / filename))
+        self.start_patch(patch.object(captcha, "_verified", None))
+        self.start_patch(patch.object(binding, "_state", {"loaded": False, "id": 0, "title": "", "legacy": ""}))
+        self.start_patch(patch.object(metrics, "_state", None))
+        self.start_patch(patch.object(billing, "_lock", asyncio.Lock()))
+        self.start_patch(patch.object(xrocket, "_lock", asyncio.Lock()))
+        self.start_patch(patch.object(events, "paid"))
+        self.api = FakeAPI()
+        self.start_patch(patch.object(main, "api", self.api))
+        self.start_patch(patch.object(main, "http", object()))
+        self.start_patch(patch.object(main, "AWAIT_ADMIN", {}))
+
+    def start_patch(self, manager):
+        value = manager.start()
+        self.addCleanup(manager.stop)
+        return value
+
+    def card(self, ident="a", uid=2, key="d1", age=0):
+        return {"uid": uid, "plan": key, "amount": subs.rub_price(key) + 0.12,
+                "txn": ident, "sid": ident, "ts": time.time() - age}
+
+    def crypto(self, ident="a", uid=2, age=0):
+        return {"uid": uid, "plan": "d1", "amount_rub": 50, "amount_usd": 0.5,
+                "invoice_id": ident, "ts": time.time() - age}
+
+    def test_config_has_no_implicit_owner(self):
+        with patch.dict(os.environ, {"BOT_TOKEN": "test"}, clear=True):
+            with self.assertRaises(SystemExit): config._load()
+
+    def test_config_rejects_bad_admin_and_log_id(self):
+        for value in ("abc", "-1", "0", "1,bad"):
+            with self.subTest(value=value), patch.dict(os.environ, {"BOT_TOKEN": "test", "ADMIN_IDS": value}, clear=True):
+                with self.assertRaises(SystemExit): config._load()
+        with patch.dict(os.environ, {"BOT_TOKEN": "test", "ADMIN_IDS": "1", "LOG_CHAT_ID": "bad"}, clear=True):
+            with self.assertRaises(SystemExit): config._load()
+
+    def test_unconfigured_destinations_are_disabled(self):
+        with patch.dict(os.environ, {"BOT_TOKEN": "test", "ADMIN_IDS": "1"}, clear=True):
+            result = config._load()
+        self.assertEqual((result.log_channel_id, result.feed_chat, result.channel_link, result.cloudtips_layout), (0, "", "", ""))
+
+    async def test_unconfigured_feed_sends_nothing(self):
+        self.start_patch(patch.object(events, "_api", self.api))
+        self.start_patch(patch.object(events, "_http", object()))
+        self.start_patch(patch.object(events, "_chat", -123))
+        self.assertEqual(await events.resolve(), 0)
+        await events._deliver("private financial data")
+        self.assertEqual(self.api.calls, [])
+
+    async def test_feed_failure_has_no_implicit_recipient(self):
+        api = type("API", (), {"call": AsyncMock(side_effect=RuntimeError("failure"))})()
+        self.start_patch(patch.object(events, "_api", api))
+        self.start_patch(patch.object(events, "_http", object()))
+        self.start_patch(patch.object(events, "_chat", -123))
+        await events._deliver("private data")
+        self.assertEqual(api.call.await_count, 1)
+
+    async def test_admin_input_rejects_group_and_wrong_author(self):
+        main.AWAIT_ADMIN[-123] = (1, "grant")
+        main.AWAIT_ADMIN[1] = (1, "grant")
+        await main.admin_input(-123, 1, "2")
+        await main.admin_input(1, 2, "2")
+        self.assertEqual(subs.load(), {})
+        self.assertIn(1, main.AWAIT_ADMIN)
+        self.assertEqual(self.api.calls, [])
+
+    async def test_admin_private_grant_and_revoke_work(self):
+        main.AWAIT_ADMIN[1] = (1, "grant")
+        await main.admin_input(1, 1, "2")
+        self.assertEqual(subs.status(2)[0], "forever")
+        main.AWAIT_ADMIN[1] = (1, "revoke")
+        await main.admin_input(1, 1, "2")
+        self.assertFalse(subs.active(2))
+
+    async def test_group_admin_callback_cannot_open_form(self):
+        await main.handle_callback({"id": "cb", "from": {"id": 1}, "data": "admin:grant",
+                                    "message": {"message_id": 1, "chat": {"id": -123}}})
+        self.assertEqual(main.AWAIT_ADMIN, {})
+
+    async def test_channel_post_cannot_rebind_access(self):
+        await main.handle_channel_post({"chat": {"id": -123, "title": "untrusted"}})
+        self.assertIsNone(binding.channel_id())
+
+    def test_backup_exports_state_without_credentials(self):
+        for name in ("subs.json", "payments.jsonl", ".env", "railway.env", "main.py", ".state_key"):
+            (self.root / name).write_text("{}", encoding="utf-8")
+        for folder in (".git", "sessions", "logs", "seed"):
+            (self.root / folder).mkdir()
+            (self.root / folder / "secret").write_text("secret", encoding="utf-8")
+        archive = backups.pack_state(self.root)
+        with tarfile.open(archive) as tar:
+            self.assertEqual(set(tar.getnames()), {"subs.json", "payments.jsonl"})
+            self.assertTrue(all(member.mode == 0o600 for member in tar.getmembers()))
+
+    def test_backup_refuses_symlink_and_removes_partial_archive(self):
+        other = self.root / ".env"
+        other.write_text("secret", encoding="utf-8")
+        try:
+            (self.root / "subs.json").symlink_to(other)
+        except OSError:
+            self.skipTest("symlink creation unavailable on this Windows account")
+        with self.assertRaises(state_store.StateError): backups.pack_state(self.root)
+        self.assertEqual(list(self.root.glob("state_backup_*")), [])
+
+    def test_backup_symlink_guard_without_os_privileges(self):
+        (self.root / "subs.json").write_text("{}", encoding="utf-8")
+        original = Path.is_symlink
+        def linked(path):
+            return path.name == "subs.json" or original(path)
+        with patch.object(Path, "is_symlink", linked):
+            with self.assertRaises(state_store.StateError): backups.pack_state(self.root)
+        self.assertEqual(list(self.root.glob("state_backup_*")), [])
+
+    def test_corrupt_store_recovers_and_preserves_damaged_bytes(self):
+        subs.extend(2, 7)
+        expected = subs.load()
+        subs.SUBS_FILE.write_text("{broken", encoding="utf-8")
+        self.assertEqual(subs.load(), expected)
+        copies = list(self.root.glob("subs.json.corrupt-*"))
+        self.assertEqual(len(copies), 1)
+        self.assertEqual(copies[0].read_text(), "{broken")
+
+    def test_corrupt_store_without_backup_blocks_writes(self):
+        subs.SUBS_FILE.write_text("{broken", encoding="utf-8")
+        with self.assertRaises(state_store.StateError): subs.extend(2, 1)
+        self.assertEqual(subs.SUBS_FILE.read_text(), "{broken")
+
+    def test_missing_primary_recovers_from_backup(self):
+        subs.extend(2, 7)
+        expected = subs.load()
+        subs.SUBS_FILE.unlink()
+        self.assertEqual(subs.load(), expected)
+
+    def test_invalid_shape_recovers_without_silent_reset(self):
+        subs.extend(2, 1)
+        subs.SUBS_FILE.write_text('{"2":42}', encoding="utf-8")
+        self.assertTrue(subs.active(2))
+
+    def test_failed_replace_keeps_previous_valid_state(self):
+        subs.extend(2, 1)
+        expected = subs.load()
+        with patch("state_store.os.replace", side_effect=OSError("disk failure")):
+            with self.assertRaises(OSError): subs.extend(2, 7)
+        self.assertEqual(subs.load(), expected)
+        self.assertEqual(list(self.root.glob("*.tmp")), [])
+
+    def test_lifetime_survives_purchase_and_referral(self):
+        subs.grant_forever(2)
+        subs.activate(2, "d1", "test", 50, "RUB")
+        subs.extend(2, 1, method="referral")
+        self.assertEqual(subs.status(2)[0], "forever")
+
+    def test_premium_has_independent_term(self):
+        subs.activate(2, "d7", "test", 200, "RUB")
+        before = subs.load()["2"]["until"]
+        subs.activate(2, "premium", "stars", 400, "XTR", payment_id="premium")
+        self.assertEqual(subs.load()["2"]["until"], before)
+        self.assertTrue(subs.premium_active(2))
+
+    def test_payment_replay_is_idempotent_and_ledger_unique(self):
+        first = subs.activate(2, "d1", "stars", 50, "XTR", payment_id="once")
+        again = subs.activate(2, "d1", "stars", 50, "XTR", payment_id="once")
+        self.assertEqual(first, again)
+        self.assertEqual(len(subs.LEDGER_FILE.read_text().splitlines()), 1)
+
+    def test_payment_cannot_be_reassigned_to_other_user(self):
+        subs.activate(2, "d1", "stars", 50, "XTR", payment_id="once")
+        with self.assertRaises(ValueError):
+            subs.activate(3, "d1", "stars", 50, "XTR", payment_id="once")
+        self.assertNotIn("3", subs.load())
+
+    def test_revoke_keeps_receipt_and_blocks_replay(self):
+        subs.activate(2, "d1", "stars", 50, "XTR", payment_id="once")
+        subs.revoke(2)
+        subs.activate(2, "d1", "stars", 50, "XTR", payment_id="once")
+        self.assertFalse(subs.active(2))
+
+    def test_ledger_failure_retry_does_not_extend_twice(self):
+        with patch.object(subs, "_ledger", side_effect=OSError("ledger failure")):
+            with self.assertRaises(OSError):
+                subs.activate(2, "d1", "stars", 50, "XTR", payment_id="once")
+        before = subs.load()["2"]["until"]
+        subs.activate(2, "d1", "stars", 50, "XTR", payment_id="once")
+        self.assertEqual(subs.load()["2"]["until"], before)
+        self.assertEqual(len(subs.LEDGER_FILE.read_text().splitlines()), 1)
+
+    def test_partial_ledger_tail_does_not_swallow_next_payment(self):
+        subs.LEDGER_FILE.write_text('{"partial":', encoding="utf-8")
+        subs.activate(2, "d1", "stars", 50, "XTR", payment_id="new")
+        lines = subs.LEDGER_FILE.read_text().splitlines()
+        self.assertEqual(json.loads(lines[-1])["payment_id"], "stars:new")
+
+    def test_threaded_payment_replays_preserve_exact_entitlements(self):
+        def apply(index):
+            subs.activate(2, "d1", "stars", 50, "XTR", payment_id=str(index % 10))
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            list(executor.map(apply, range(30)))
+        rec = subs.load()["2"]
+        self.assertEqual(len(rec["_payments"]), 10)
+        self.assertEqual(len(subs.LEDGER_FILE.read_text().splitlines()), 10)
+        self.assertAlmostEqual(rec["until"], time.time() + 10 * 86400, delta=30)
+
+    async def test_two_paid_card_invoices_both_credit(self):
+        billing._save_pending({"a": self.card("a"), "b": self.card("b", key="d7")})
+        self.start_patch(patch.object(billing, "_card_status", AsyncMock(return_value="success")))
+        self.assertTrue(await billing.card_check(self.api, object(), 2))
+        self.assertEqual(billing._load_pending(), {})
+        self.assertGreater(subs.load()["2"]["until"], time.time() + 7.99 * 86400)
+
+    async def test_card_create_and_poller_cannot_overwrite_each_other(self):
+        billing._save_pending({"old": self.card("old")})
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def create(amount):
+            entered.set()
+            await release.wait()
+            return "new", "new", "https://example.invalid/invoice"
+        self.start_patch(patch.object(billing, "_card_create", create))
+        self.start_patch(patch.object(billing, "_card_status", AsyncMock(return_value="success")))
+        creating = asyncio.create_task(billing.card_invoice(3, "d1"))
+        await entered.wait()
+        checking = asyncio.create_task(billing.card_check(self.api, object(), 2))
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(creating, checking)
+        self.assertEqual(set(billing._load_pending()), {"new"})
+        self.assertTrue(subs.active(2))
+
+    async def test_failed_manual_card_grant_keeps_pending(self):
+        billing._save_pending({"a": self.card("a")})
+        with patch.object(billing, "_settle", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                await billing.settle_amount(self.api, object(), self.card()["amount"])
+        self.assertIn("a", billing._load_pending())
+
+    async def test_card_cleanup_failure_retry_credits_once(self):
+        billing._save_pending({"a": self.card("a")})
+        self.start_patch(patch.object(billing, "_card_status", AsyncMock(return_value="success")))
+        with patch.object(billing, "_save_pending", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError): await billing.card_check(self.api, object(), 2)
+        before = subs.load()["2"]["until"]
+        await billing.card_check(self.api, object(), 2)
+        self.assertEqual(subs.load()["2"]["until"], before)
+        self.assertEqual(billing._load_pending(), {})
+
+    async def test_old_paid_card_and_crypto_are_reconciled(self):
+        billing._save_pending({"a": self.card("a", age=99999)})
+        xrocket._save({"b": self.crypto("b", age=99999)})
+        self.start_patch(patch.object(billing, "_card_status", AsyncMock(return_value="success")))
+        self.start_patch(patch.object(xrocket, "_status", AsyncMock(return_value=("paid", {}))))
+        await billing._poll_once(self.api, object())
+        await xrocket.poll_once(self.api, object())
+        self.assertGreater(subs.load()["2"]["until"], time.time() + 1.99 * 86400)
+        self.assertEqual(billing._load_pending(), {})
+        self.assertEqual(xrocket._load(), {})
+
+    async def test_old_unknown_invoices_remain_for_review(self):
+        billing._save_pending({"a": self.card("a", age=99999)})
+        xrocket._save({"b": self.crypto("b", age=99999)})
+        self.start_patch(patch.object(billing, "_card_status", AsyncMock(return_value="wait")))
+        self.start_patch(patch.object(xrocket, "_status", AsyncMock(return_value=("wait", {}))))
+        await billing._poll_once(self.api, object())
+        await xrocket.poll_once(self.api, object())
+        self.assertIn("a", billing._load_pending())
+        self.assertIn("b", xrocket._load())
+
+    async def test_crypto_cleanup_failure_retry_credits_once(self):
+        xrocket._save({"a": self.crypto("a")})
+        self.start_patch(patch.object(xrocket, "_status", AsyncMock(return_value=("paid", {}))))
+        with patch.object(xrocket, "_save", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError): await xrocket.check_user(self.api, object(), 2)
+        before = subs.load()["2"]["until"]
+        await xrocket.check_user(self.api, object(), 2)
+        self.assertEqual(subs.load()["2"]["until"], before)
+
+    async def test_direct_stars_validate_currency_and_deduplicate(self):
+        payment = {"invoice_payload": "sub:d1:2", "total_amount": 50,
+                   "currency": "XTR", "telegram_payment_charge_id": "charge"}
+        await billing.stars_paid(self.api, object(), {"chat": {"id": 2}}, payment)
+        before = subs.load()["2"]["until"]
+        await billing.stars_paid(self.api, object(), {"chat": {"id": 2}}, payment)
+        self.assertEqual(subs.load()["2"]["until"], before)
+        await billing.stars_paid(self.api, object(), {"chat": {"id": 3}},
+                                 {**payment, "currency": "RUB", "invoice_payload": "sub:d1:3"})
+        self.assertNotIn("3", subs.load())
+
+    async def test_till_seen_write_failure_retry_credits_once(self):
+        class TillAPI:
+            async def call(self, http, method, **kwargs):
+                return {"transactions": [{"id": "tx", "amount": 50,
+                        "source": {"type": "user", "transaction_type": "invoice_payment",
+                                   "invoice_payload": "star:d1:2"}}]}
+        till = cashier.Till("", self.api)
+        till.api, till.http = TillAPI(), object()
+        with patch.object(cashier, "_save_seen", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError): await till._grant_once()
+        before = subs.load()["2"]["until"]
+        await till._grant_once()
+        self.assertEqual(subs.load()["2"]["until"], before)
+        self.assertIn("tx", cashier._seen())
+
+    async def test_stars_transaction_pages_are_all_reconciled(self):
+        offsets = []
+        class TillAPI:
+            async def call(self, http, method, **kwargs):
+                offsets.append(kwargs["offset"])
+                if kwargs["offset"] == 0:
+                    return {"transactions": [{"id": str(i)} for i in range(100)]}
+                return {"transactions": [{"id": "paid", "amount": 50,
+                        "source": {"type": "user", "transaction_type": "invoice_payment",
+                                   "invoice_payload": "star:d1:2"}}]}
+        till = cashier.Till("", self.api)
+        till.api, till.http = TillAPI(), object()
+        await till._grant_once()
+        self.assertEqual(offsets, [0, 100])
+        self.assertTrue(subs.active(2))
+
+    async def test_pre_checkout_rejects_bad_currency(self):
+        calls = []
+        class TillAPI:
+            async def call(self, http, method, **kwargs):
+                if method == "getUpdates":
+                    if calls: raise asyncio.CancelledError()
+                    return [{"update_id": 1, "pre_checkout_query": {
+                        "id": "q", "invoice_payload": "star:d1:2",
+                        "currency": "RUB", "total_amount": 50}}]
+                calls.append(kwargs)
+                return True
+        till = cashier.Till("", self.api)
+        till.api, till.http = TillAPI(), object()
+        with self.assertRaises(asyncio.CancelledError): await till.poller()
+        self.assertFalse(calls[0]["ok"])
+
+    async def test_crypto_creation_and_polling_preserve_new_invoice(self):
+        xrocket._save({"old": self.crypto("old")})
+        self.start_patch(patch.object(xrocket, "usd_amount", AsyncMock(return_value=0.5)))
+        self.start_patch(patch.object(xrocket, "_api", AsyncMock(return_value=(200, {
+            "id": "new", "links": {"telegramBotLink": "https://example.invalid/invoice"}}))))
+        self.start_patch(patch.object(xrocket, "_status", AsyncMock(return_value=("paid", {}))))
+        await asyncio.gather(xrocket.create_invoice(3, "d1", object()),
+                             xrocket.check_user(self.api, object(), 2))
+        remaining = list(xrocket._load().values())
+        self.assertEqual(len(remaining), 1)
+        self.assertEqual(remaining[0]["uid"], 3)
+        self.assertTrue(subs.active(2))
+
+    async def test_application_startup_and_shutdown_with_fake_api(self):
+        from unittest.mock import Mock
+        api = FakeAPI()
+        original = api.call
+        async def call(http, method, **kwargs):
+            if method == "getMe": return {"id": 99, "username": "OfflineTestBot"}
+            return await original(http, method, **kwargs)
+        api.call = call
+        self.start_patch(patch.object(main, "api", api))
+        self.start_patch(patch.object(main, "settings", replace(self.settings, run_deadline=0.01)))
+        self.start_patch(patch.object(main, "acquire_instance_lock"))
+        self.start_patch(patch.object(main.guard, "seed"))
+        self.start_patch(patch.object(main, "poll_loop", AsyncMock()))
+        self.start_patch(patch.object(billing, "cloudtips_loop", AsyncMock()))
+        self.start_patch(patch.object(xrocket, "loop", AsyncMock()))
+        self.start_patch(patch.object(main, "watcher", Mock(items=[], loop=AsyncMock())))
+        await main.main()
+        self.assertTrue(main.http.closed)
+
+    async def test_private_menu_keeps_working(self):
+        self.start_patch(patch.object(captcha, "is_verified", return_value=True))
+        self.start_patch(patch.object(main, "permitted", AsyncMock(return_value=True)))
+        menu = AsyncMock(return_value={"message_id": 1})
+        self.api.send_menu = menu
+        await main.handle_message({"message_id": 1, "chat": {"id": 2},
+                                   "from": {"id": 2}, "text": "/start"})
+        menu.assert_awaited_once()
+
+    def test_migration_does_not_restore_revoked_lifetime(self):
+        subs.grant_forever(2)
+        subs.revoke(2)
+        self.assertFalse(subs.grant_forever(2, method="migrate"))
+        self.assertFalse(subs.active(2))
+
+    async def test_expired_membership_cache_cannot_authorize(self):
+        instance = gate.Gate(self.api, (), -123)
+        instance._cache[2] = (time.monotonic() - 86400, True)
+        instance._status = AsyncMock(side_effect=RuntimeError("outage"))
+        self.assertFalse(await instance.allowed(object(), 2))
+        self.assertFalse(await instance.allowed(object(), 2, refresh=True))
+
+    async def test_disabled_secondary_channel_does_not_reuse_primary(self):
+        binding.bind(-456, "primary")
+        self.assertFalse(gate.Gate(self.api, (), 0).enabled())
+        self.assertTrue(await main.member_of_log_channel(2))
+
+    def test_promo_and_template_roundtrip_and_recovery(self):
+        self.assertTrue(promos.create("HELLO", "days", 7))
+        self.assertEqual(promos.activate(2, "HELLO")["status"], "days")
+        self.assertTrue(subs.active(2))
+        self.assertEqual(promos.activate(2, "HELLO")["status"], "used")
+        self.assertTrue(notes.add(2, "Saved template")[0])
+        notes.FILE.write_text("broken", encoding="utf-8")
+        self.assertEqual(notes.items(2)[0]["text"], "Saved template")
+
+    def test_audience_and_captcha_recover(self):
+        users.touch(2)
+        captcha.mark(2)
+        users.FILE.write_text("broken", encoding="utf-8")
+        captcha.PATH.write_text("broken", encoding="utf-8")
+        captcha._verified = None
+        self.assertEqual(users.all_ids(), [2])
+        self.assertTrue(captcha.is_verified(2))
+
+
+if __name__ == "__main__":
+    unittest.main()

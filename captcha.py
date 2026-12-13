@@ -6,12 +6,12 @@ in verified.json so a runner restart does not re-ask everyone.
 """
 from __future__ import annotations
 
-import json
 import logging
 import random
 import time
 
 from config import settings
+import state_store
 
 log = logging.getLogger("captcha")
 
@@ -31,13 +31,9 @@ def _load() -> dict[int, float]:
     global _verified
     if _verified is not None:
         return _verified
-    _verified = {}
-    if PATH.exists():
-        try:
-            raw = json.loads(PATH.read_text(encoding="utf-8"))
-            _verified = {int(k): float(v) for k, v in raw.items()}
-        except Exception:
-            log.warning("verified.json is unreadable, starting empty")
+    raw = state_store.read_json(PATH, validator=lambda d: all(
+        str(k).isdigit() and isinstance(v, (int, float)) for k, v in d.items()))
+    _verified = {int(k): float(v) for k, v in raw.items()}
     return _verified
 
 
@@ -48,13 +44,7 @@ def _save() -> None:
         data = dict(newest)
         _verified.clear()
         _verified.update(data)
-    try:
-        PATH.write_text(
-            json.dumps({str(k): v for k, v in data.items()}),
-            encoding="utf-8",
-        )
-    except Exception:
-        log.exception("verified.json write failed")
+    state_store.write_json(PATH, {str(k): v for k, v in data.items()})
 
 
 def is_verified(user_id: int) -> bool:

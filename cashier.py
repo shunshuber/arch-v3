@@ -15,9 +15,7 @@ plan for every fresh invoice_payment, deduplicated by transaction id.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-import os
 import time
 from pathlib import Path
 
@@ -25,6 +23,7 @@ from aiohttp import ClientSession
 
 import subs
 import ui
+import state_store
 from botapi import BotAPI
 from config import settings
 
@@ -38,23 +37,11 @@ POLL_TIMEOUT = 25
 
 
 def _read(path: Path) -> dict:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except FileNotFoundError:
-        return {}
-    except Exception as exc:
-        log.warning("%s unreadable: %s", path.name, exc)
-        return {}
+    return state_store.read_json(path)
 
 
 def _write(path: Path, data: dict) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8", newline="") as fh:
-        json.dump(data, fh, ensure_ascii=False, indent=1)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    state_store.write_json(path, data)
 
 
 def _seen() -> set[str]:
@@ -63,9 +50,7 @@ def _seen() -> set[str]:
 
 
 def _save_seen(ids: set[str]) -> None:
-    # the ledger is a dedupe guard, not history: the last few hundred entries
-    # cover Telegram's whole redelivery window
-    _write(USED_FILE, {"ids": sorted(ids)[-500:]})
+    _write(USED_FILE, {"ids": sorted(ids)})
 
 
 class Till:
@@ -146,8 +131,24 @@ class Till:
                 if not query:
                     continue
                 try:
+                    payload = str(query.get("invoice_payload") or "")
+                    parts = payload.split(":")
+                    key = parts[1] if len(parts) == 3 and parts[0] == "star" else ""
+                    valid = (subs.plan(key) is not None
+                             and parts[2].isdigit() and int(parts[2]) > 0
+                             and query.get("currency") == "XTR"
+                             and float(query.get("total_amount") or 0) >= subs.stars_price(key))
+                    if not valid and payload.startswith("sub:"):
+                        legacy = _read(PENDING_FILE).get(payload[4:]) or {}
+                        key = str(legacy.get("plan") or "")
+                        valid = (subs.plan(key) is not None and int(legacy.get("uid") or 0) > 0
+                                 and query.get("currency") == "XTR"
+                                 and float(query.get("total_amount") or 0) >= subs.stars_price(key))
+                    answer = {"pre_checkout_query_id": query["id"], "ok": valid}
+                    if not valid:
+                        answer["error_message"] = "Счёт не прошёл проверку. Создайте новый счёт в магазине."
                     await self.api.call(self.http, "answerPreCheckoutQuery",
-                                        pre_checkout_query_id=query["id"], ok=True)
+                                        **answer)
                 except Exception as exc:
                     log.warning("till pre_checkout failed: %s", exc)
 
@@ -165,10 +166,21 @@ class Till:
             await asyncio.sleep(GRANT_POLL)
 
     async def _grant_once(self) -> None:
-        data = await self.api.call(self.http, "getStarTransactions", limit=100)
-        txs = (data or {}).get("transactions") or []
+        txs = []
+        offset = 0
+        pages = set()
+        while True:
+            data = await self.api.call(self.http, "getStarTransactions", limit=100, offset=offset)
+            page = (data or {}).get("transactions") or []
+            signature = tuple(str(tx.get("id") or "") for tx in page)
+            if page and signature in pages:
+                raise RuntimeError("Stars transaction pagination did not advance")
+            pages.add(signature)
+            txs.extend(page)
+            if len(page) < 100:
+                break
+            offset += len(page)
         seen = _seen()
-        fresh: list[str] = []
         for tx in txs:
             tid = str(tx.get("id") or "")
             src = tx.get("source") or {}
@@ -179,6 +191,7 @@ class Till:
             payload = str(src.get("invoice_payload") or "")
             uid = int((src.get("user") or {}).get("id") or 0)
             key = ""
+            legacy_ref = ""
             if payload.startswith("star:"):
                 parts = payload.split(":")
                 if len(parts) != 3:
@@ -191,22 +204,29 @@ class Till:
             elif payload.startswith("sub:"):
                 # invoices issued before the link switch kept the old payload
                 pending = _read(PENDING_FILE)
-                rec = pending.pop(payload[4:], None)
+                legacy_ref = payload[4:]
+                rec = pending.get(legacy_ref)
                 if rec is None:
                     continue
-                _write(PENDING_FILE, pending)
                 key = str(rec.get("plan") or "")
                 uid = int(rec.get("uid") or 0)
             else:
                 continue
 
             pl = subs.plan(key)
-            if pl is None or not uid:
+            if pl is None or uid <= 0:
                 continue
-            amount = abs(float(tx.get("amount") or 0))
-            subs.activate(uid, key, "stars", amount, "XTR")
+            amount = float(tx.get("amount") or 0)
+            if amount < subs.stars_price(key):
+                log.error("stars transaction has insufficient amount; retained for review")
+                continue
+            subs.activate(uid, key, "stars", amount, "XTR", payment_id=tid)
             seen.add(tid)
-            fresh.append(tid)
+            _save_seen(seen)
+            if legacy_ref:
+                pending = _read(PENDING_FILE)
+                pending.pop(legacy_ref, None)
+                _write(PENDING_FILE, pending)
             log.info("stars paid: uid=%s plan=%s amount=%s tx=%s",
                      uid, key, amount, tid)
 
@@ -217,6 +237,3 @@ class Till:
                                      parse_mode="HTML")
             except Exception as exc:
                 log.warning("paid notice to %s failed: %s", uid, exc)
-
-        if fresh:
-            _save_seen(seen)

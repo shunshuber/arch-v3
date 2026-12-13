@@ -15,6 +15,7 @@ from datetime import datetime
 
 from config import settings
 import events
+import state_store
 
 log = logging.getLogger("subs")
 
@@ -81,34 +82,61 @@ def rub_price(key: str) -> int:
     return int(round(pl["usd"] * RUB_PER_USD))
 
 
+def _valid(data: dict) -> bool:
+    if not state_store.records(data):
+        return False
+    for rec in data.values():
+        try:
+            if any(not math.isfinite(float(rec.get(k) or 0))
+                   for k in ("until", "premium_until", "updated")):
+                return False
+        except (TypeError, ValueError):
+            return False
+        receipts = rec.get("_payments", {})
+        if not isinstance(receipts, dict) or not state_store.records(receipts):
+            return False
+    return True
+
+
 def load() -> dict:
-    try:
-        data = json.loads(SUBS_FILE.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except FileNotFoundError:
-        return {}
-    except Exception as exc:
-        log.error("subs.json unreadable: %s", exc)
-        return {}
+    return state_store.read_json(SUBS_FILE, validator=_valid)
 
 
 def _save(data: dict) -> None:
-    tmp = SUBS_FILE.with_name(SUBS_FILE.name + ".tmp")
-    text = json.dumps(data, ensure_ascii=False, indent=1)
-    with open(tmp, "w", encoding="utf-8", newline="") as fh:
-        fh.write(text)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, SUBS_FILE)
+    state_store.write_json(SUBS_FILE, data, validator=_valid)
 
 
-def _ledger(uid: int, key: str, method: str, amount: float, currency: str) -> None:
+def _ledger(uid: int, key: str, method: str, amount: float, currency: str,
+            payment_id: str = "", ts: float | None = None) -> None:
+    if payment_id and LEDGER_FILE.exists():
+        for line in LEDGER_FILE.read_text(encoding="utf-8").splitlines():
+            try:
+                previous = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(previous, dict) and previous.get("payment_id") == payment_id:
+                return
     rec = {"ts": round(time.time(), 3), "uid": uid, "plan": key,
            "method": method, "amount": round(amount, 2), "currency": currency}
+    if payment_id:
+        rec.update(payment_id=payment_id, ts=ts or rec["ts"])
     try:
+        LEDGER_FILE.parent.mkdir(parents=True, exist_ok=True)
+        if LEDGER_FILE.is_symlink():
+            raise state_store.StateError("payment ledger must not be a symlink")
+        separator = ""
+        if LEDGER_FILE.exists() and LEDGER_FILE.stat().st_size:
+            with open(LEDGER_FILE, "rb") as previous:
+                previous.seek(-1, os.SEEK_END)
+                if previous.read(1) != b"\n":
+                    separator = "\n"
         with open(LEDGER_FILE, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            fh.write(separator + json.dumps(rec, ensure_ascii=False) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
     except Exception as exc:
+        if payment_id:
+            raise
         log.warning("ledger append failed: %s", exc)
 
 
@@ -161,6 +189,7 @@ def premium_active(user_id: int) -> bool:
     return premium_until(user_id) > time.time()
 
 
+@state_store.transactional(lambda: SUBS_FILE)
 def activate_premium(user_id: int, key: str, method: str, amount: float,
                      currency: str) -> float:
     """Extend the premium term only; base until/forever are left untouched."""
@@ -179,34 +208,55 @@ def activate_premium(user_id: int, key: str, method: str, amount: float,
     return float(rec["premium_until"])
 
 
+@state_store.transactional(lambda: SUBS_FILE)
 def activate(user_id: int, key: str, method: str, amount: float,
-             currency: str) -> float:
+             currency: str, *, payment_id: str = "") -> float:
     """Add the plan on top of whatever is left and log the payment."""
     pl = plan(key)
     if pl is None:
         raise ValueError(f"unknown plan {key!r}")
-    if key == PREMIUM_KEY:
+    if user_id <= 0 or not math.isfinite(amount) or amount < 0:
+        raise ValueError("invalid payment recipient or amount")
+    if key == PREMIUM_KEY and not payment_id:
         return activate_premium(user_id, key, method, amount, currency)
     data = load()
+    receipt_key = f"{method}:{payment_id}" if payment_id else ""
+    if receipt_key:
+        for owner, record in data.items():
+            old = (record.get("_payments") or {}).get(receipt_key)
+            if old:
+                if (owner != str(user_id) or old.get("plan") != key
+                        or old.get("currency") != currency
+                        or abs(float(old.get("amount", 0)) - amount) > 0.005):
+                    raise ValueError("payment id already belongs to a different order")
+                _ledger(user_id, key, method, amount, currency, receipt_key, old.get("ts"))
+                return float(record.get("premium_until" if key == PREMIUM_KEY else "until") or 0)
     rec = data.setdefault(str(user_id), {})
     now = time.time()
-    if pl.get("forever") or int(pl.get("days") or 0) <= 0:
+    if key == PREMIUM_KEY:
+        rec["premium_until"] = max(float(rec.get("premium_until") or 0), now) + int(pl["days"]) * 86400
+        rec["premium_plan"] = key
+    elif pl.get("forever") or int(pl.get("days") or 0) <= 0:
         rec["forever"] = True
         rec["until"] = float(rec.get("until") or 0)
     else:
-        rec.pop("forever", None)
         base = max(float(rec.get("until") or 0), now)
         rec["until"] = base + pl["days"] * 86400
     rec["plan"] = key
     rec["updated"] = now
+    if receipt_key:
+        rec.setdefault("_payments", {})[receipt_key] = {
+            "plan": key, "method": method, "amount": amount, "currency": currency, "ts": now,
+        }
     _save(data)
-    _ledger(user_id, key, method, amount, currency)
+    _ledger(user_id, key, method, amount, currency, receipt_key, now)
     events.paid(user_id, pl["label"], method, amount, currency)
     log.info("subscription: uid=%s plan=%s via %s until=%s",
              user_id, key, method, rec.get("until"))
-    return float(rec.get("until") or 0)
+    return float(rec.get("premium_until" if key == PREMIUM_KEY else "until") or 0)
 
 
+@state_store.transactional(lambda: SUBS_FILE)
 def extend(user_id: int, days: int, method: str = "grant") -> float:
     """Manual extension from the operator; days=0 removes the limit."""
     data = load()
@@ -216,7 +266,6 @@ def extend(user_id: int, days: int, method: str = "grant") -> float:
         rec["forever"] = True
         rec["until"] = float(rec.get("until") or 0)
     else:
-        rec.pop("forever", None)
         rec["until"] = max(float(rec.get("until") or 0), now) + days * 86400
     rec["updated"] = now
     _save(data)
@@ -224,6 +273,7 @@ def extend(user_id: int, days: int, method: str = "grant") -> float:
     return float(rec.get("until") or 0)
 
 
+@state_store.transactional(lambda: SUBS_FILE)
 def activate_once(user_id: int, key: str, method: str = "grant") -> bool:
     """Apply a plan from the checked-in grant list exactly once per user.
 
@@ -267,17 +317,26 @@ def activate_once(user_id: int, key: str, method: str = "grant") -> bool:
     return True
 
 
+@state_store.transactional(lambda: SUBS_FILE)
 def revoke(user_id: int) -> None:
     data = load()
-    if data.pop(str(user_id), None) is not None:
+    old = data.get(str(user_id))
+    if old is not None:
+        # Revoking access must not erase the history that prevents paid replay
+        # or reapplication of startup seeds.
+        data[str(user_id)] = {k: v for k, v in old.items() if k in ("_payments", "seeds")}
+        data[str(user_id)]["revoked_at"] = time.time()
         _save(data)
         log.info("subscription revoked for %s", user_id)
 
 
+@state_store.transactional(lambda: SUBS_FILE)
 def grant_forever(user_id: int, method: str = "migrate") -> bool:
     """Lifetime access; returns False when the record already has it."""
     data = load()
     rec = data.setdefault(str(user_id), {})
+    if method == "migrate" and rec.get("revoked_at"):
+        return False
     if rec.get("forever"):
         return False
     rec["forever"] = True

@@ -21,6 +21,7 @@ from pathlib import Path
 from aiohttp import ClientSession, ClientTimeout
 
 import billing
+import backups
 import binding
 import captcha
 import cashier
@@ -79,7 +80,7 @@ AWAIT_TEMPLATE: set[int] = set()
 # admin chat -> "days" | "discount" while the promo form is open
 AWAIT_PROMO_NEW: dict[int, str] = {}
 # chat_id -> admin action awaiting an id or a broadcast text
-AWAIT_ADMIN: dict[int, str] = {}
+AWAIT_ADMIN: dict[int, tuple[int, str]] = {}
 # new_user_id -> referrer_id from /start payload
 PENDING_REF: dict[int, int] = {}
 # user_id -> task watching a freshly issued invite
@@ -107,7 +108,7 @@ async def notify_gone(entry: dict) -> None:
     # one log-channel notice, one operator notice, one per subscriber — a set
     # keeps an admin who also requested the watch from getting a duplicate
     targets = ({settings.log_channel_id} | set(settings.admins)
-               | set(subscribers))
+               | set(subscribers)) - {0, None}
     title = monitoring.gone_title(entry)
     for target in targets:
         initiator = None if target in subscribers else (owner or None)
@@ -147,6 +148,8 @@ async def permitted(user_id: int, *, refresh: bool = False) -> bool:
 
 
 async def member_of_log_channel(user_id: int, *, refresh: bool = False) -> bool:
+    if not settings.log_channel_id:
+        return True
     if http is None:
         return True
     return await log_access.allowed(http, user_id, refresh=refresh)
@@ -714,20 +717,8 @@ async def dump_sessions(chat_id: int) -> None:
 
 
 def pack_state() -> Path:
-    """Whole runtime directory, minus logs and previous backups.
-
-    On a volume there is no cache to fall back on, so this archive is the only
-    off-host copy of subs.json, the ledger and the sessions.
-    """
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    path = settings.root / f"state_backup_{stamp}.tar.gz"
-    skip = {"logs", "__pycache__", "sessions_export.tar.gz"}
-    with tarfile.open(path, "w:gz") as tar:
-        for item in sorted(settings.root.iterdir()):
-            if item.name in skip or item.name.startswith("state_backup_"):
-                continue
-            tar.add(item, arcname=item.name)
-    return path
+    """Export whitelisted runtime state; sessions have a separate /dump command."""
+    return backups.pack_state(settings.root)
 
 
 async def backup_state(chat_id: int) -> None:
@@ -855,12 +846,13 @@ async def watch_join2(chat_id: int, user_id: int, message_id: int, link: str) ->
 # admin console
 # --------------------------------------------------------------------------
 
-async def admin_input(chat_id: int, text: str) -> None:
-    if http is None:
+async def admin_input(chat_id: int, user_id: int, text: str) -> None:
+    if http is None or user_id not in settings.admins or chat_id != user_id:
         return
-    action = AWAIT_ADMIN.pop(chat_id, None)
-    if not action:
+    pending = AWAIT_ADMIN.get(chat_id)
+    if not pending or pending[0] != user_id:
         return
+    _, action = AWAIT_ADMIN.pop(chat_id)
     if action == "broadcast":
         message = sanitize(text, limit=3000)
         if not message:
@@ -888,7 +880,7 @@ async def admin_input(chat_id: int, text: str) -> None:
     value = (text or "").strip()
     uid = int(value) if value.lstrip("-").isdigit() else 0
     if not uid:
-        AWAIT_ADMIN[chat_id] = action
+        AWAIT_ADMIN[chat_id] = (user_id, action)
         await api.call(http, "sendMessage", chat_id=chat_id,
                        text=ui.admin_prompt_caption(action), parse_mode="HTML")
         return
@@ -1053,6 +1045,13 @@ async def handle_message(msg: dict) -> None:
     user_id = author.get("id") or chat_id
     text = (msg.get("text") or msg.get("caption") or "").strip()
     log.info("rx message %s in %s: %r", msg["message_id"], chat_id, text[:80])
+    admin_commands = ("/admin", "/grant", "/revoke", "/paid", "/promo",
+                      "/allow", "/unallow", "/allowlist", "/dump", "/backup")
+    if (user_id in settings.admins and chat_id != user_id
+            and (msg.get("document") or text.startswith(admin_commands))):
+        await api.call(http, "sendMessage", chat_id=chat_id,
+                       text="Административные операции доступны в личном диалоге с ботом.")
+        return
 
     # an invoice paid inside the shop dialog still has to be settled here
     payment = msg.get("successful_payment")
@@ -1162,7 +1161,7 @@ async def handle_message(msg: dict) -> None:
         return
 
     if chat_id in AWAIT_ADMIN:
-        await admin_input(chat_id, text)
+        await admin_input(chat_id, user_id, text)
         return
 
     if chat_id in AWAIT_DAYS:
@@ -1191,8 +1190,11 @@ async def handle_message(msg: dict) -> None:
         return
 
     # a forwarded channel post carries the channel id — second way to bind
-    forward = msg.get("forward_from_chat") or {}
+    origin = msg.get("forward_origin") or {}
+    forward = msg.get("forward_from_chat") or (
+        origin.get("chat") if origin.get("type") == "channel" else {}) or {}
     if (user_id in settings.admins and forward.get("type") == "channel"
+            and chat_id == user_id
             and forward["id"] != settings.log_channel_id
             and binding.channel_id() is None):
         await bind_channel(forward["id"], forward.get("title") or str(forward["id"]))
@@ -1314,10 +1316,9 @@ async def handle_channel_post(post: dict) -> None:
     if not chat_id or chat_id == settings.log_channel_id:
         return
     title = chat.get("title") or str(chat_id)
-    if binding.channel_id() is None:
-        await bind_channel(chat_id, title)
-    else:
-        log.info("channel post in %s (%s)", title, chat_id)
+    # A channel post does not identify the configured owner. Only an owner
+    # forwarding a channel post in a private dialog may create the binding.
+    log.info("channel post in %s (%s); binding unchanged", title, chat_id)
 
 
 async def start_monitor(chat_id: int, target: str, kind: str) -> None:
@@ -1555,6 +1556,10 @@ async def handle_callback(cb: dict) -> None:
 
     if user_id in settings.admins and data.startswith(
             ("admin:", "adm:", "promo:new:")):
+        if chat_id != user_id:
+            await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"],
+                           text="Откройте личный диалог с ботом.", show_alert=True)
+            return
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
         if data in ("admin:menu", "admin:stats"):
             AWAIT_PROMO_NEW.pop(chat_id, None)
@@ -1591,7 +1596,7 @@ async def handle_callback(cb: dict) -> None:
             await show_admin_monitors(chat_id, message_id)
         elif data in ("admin:grant", "admin:revoke", "admin:broadcast"):
             action = data.split(":", 1)[1]
-            AWAIT_ADMIN[chat_id] = action
+            AWAIT_ADMIN[chat_id] = (user_id, action)
             await api.call(http, "sendMessage", chat_id=chat_id,
                            text=ui.admin_prompt_caption(action), parse_mode="HTML")
         elif data.startswith("adm:del:"):
@@ -1955,6 +1960,7 @@ async def main() -> None:
     )
     if not settings.banner.exists():
         raise SystemExit(f"banner missing: {settings.banner}")
+    settings.root.mkdir(parents=True, exist_ok=True)
     settings.sessions_dir.mkdir(exist_ok=True)
     settings.logs_dir.mkdir(exist_ok=True)
 

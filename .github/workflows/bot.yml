@@ -94,6 +94,13 @@ jobs:
           ADMIN_IDS: ${{ secrets.ADMIN_IDS }}
           CASHIER_TOKEN: ${{ secrets.CASHIER_TOKEN }}
           XROCKET_API_KEY: ${{ secrets.XROCKET_API_KEY }}
+          # destinations and payment layout are explicit now: config.py no
+          # longer carries built-in defaults, and an empty value disables the
+          # feature instead of quietly pointing at someone else's channel
+          LOG_CHAT_ID: "-1004458766049"
+          LOG_FEED: "@ru_reports"
+          CLOUDTIPS_LAYOUT: "a5139821"
+          CHANNEL_LINK: "https://t.me/+XKoOdo2v3igyNTli"
           RUN_DEADLINE: "20700"
         run: python main.py
 

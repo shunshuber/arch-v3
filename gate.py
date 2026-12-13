@@ -32,13 +32,13 @@ class Gate:
     ) -> None:
         self.api = api
         self.admins = set(admins)
-        self.fixed = int(fixed_chat_id or 0)
+        self.fixed = None if fixed_chat_id is None else int(fixed_chat_id)
         self._cache: dict[int, tuple[float, bool]] = {}
         self._issued: dict[int, str] = {}
         self._legacy_retired = False
 
     def _chat_id(self) -> int | None:
-        return self.fixed or binding.channel_id()
+        return (self.fixed or None) if self.fixed is not None else binding.channel_id()
 
     def enabled(self) -> bool:
         return self._chat_id() is not None
@@ -73,7 +73,7 @@ class Gate:
             status = await self._status(session, user_id)
         except Exception as exc:
             log.warning("membership check failed for %s: %s", user_id, exc)
-            return cached[1] if cached else False
+            return bool(cached and not refresh and now - cached[0] < CACHE_TTL and cached[1])
         ok = status in MEMBER_STATES
         self._cache[user_id] = (now, ok)
         return ok

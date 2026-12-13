@@ -9,15 +9,14 @@ Stars are invoiced by the till bot at list price and are not discounted.
 """
 from __future__ import annotations
 
-import json
 import logging
-import os
 import re
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from config import settings
 import subs
+import state_store
 
 log = logging.getLogger("promos")
 
@@ -43,15 +42,8 @@ def _empty() -> dict:
 
 
 def _load() -> dict:
-    try:
-        data = json.loads(FILE.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return _empty()
-    except Exception as exc:
-        log.warning("promos.json unreadable: %s", exc)
-        return _empty()
-    if not isinstance(data, dict):
-        return _empty()
+    data = state_store.read_json(FILE, _empty, validator=lambda d: all(
+        isinstance(d.get(k, {}), dict) for k in ("codes", "activations", "discounts")))
     for key in ("codes", "activations", "discounts"):
         if not isinstance(data.get(key), dict):
             data[key] = {}
@@ -59,12 +51,7 @@ def _load() -> dict:
 
 
 def _save(data: dict) -> None:
-    tmp = FILE.with_name(FILE.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8", newline="") as fh:
-        json.dump(data, fh, ensure_ascii=False, indent=1)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, FILE)
+    state_store.write_json(FILE, data)
 
 
 def parse_spec(value: str) -> tuple[str, int] | None:

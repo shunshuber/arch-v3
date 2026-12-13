@@ -8,12 +8,11 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import time
 from datetime import date, datetime, timedelta
 
 from config import settings
 import subs
+import state_store
 
 log = logging.getLogger("metrics")
 
@@ -37,15 +36,9 @@ def _load() -> dict:
     global _state
     if _state is not None:
         return _state
-    try:
-        data = json.loads(FILE.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        data = _empty()
-    except Exception as exc:
-        log.warning("metrics.json unreadable: %s", exc)
-        data = _empty()
-    if not isinstance(data, dict) or not isinstance(data.get("days"), dict):
-        data = _empty()
+    data = state_store.read_json(FILE, _empty,
+                                 validator=lambda d: isinstance(d.get("days", {}), dict))
+    data.setdefault("days", {})
     _state = data
     return data
 
@@ -56,12 +49,7 @@ def _save(data: dict) -> None:
     cutoff = (date.today() - timedelta(days=KEEP_DAYS)).isoformat()
     for key in [key for key in data["days"] if key < cutoff]:
         data["days"].pop(key, None)
-    tmp = FILE.with_name(FILE.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8", newline="") as fh:
-        json.dump(data, fh, ensure_ascii=False, indent=1)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, FILE)
+    state_store.write_json(FILE, data)
 
 
 def _bucket(data: dict) -> dict:

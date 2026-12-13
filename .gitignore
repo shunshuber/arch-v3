@@ -31,6 +31,10 @@ xrocket_pending.json
 notes.json
 promos.json
 metrics.json
+*.json.bak
+*.corrupt-*
+*.tmp
+state_backup_*.tar.gz
 
 # Railway migration workspace: the seed carries live sessions and billing data
 seed/

@@ -15,10 +15,6 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 
-# where monitoring notices land when ADMIN_IDS is empty
-DEFAULT_ADMIN = 8661362112
-
-
 @dataclass(frozen=True, slots=True)
 class Settings:
     bot_token: str
@@ -44,11 +40,14 @@ def _load() -> Settings:
         raise SystemExit("BOT_TOKEN is empty — fill .env")
 
     admins: list[int] = []
-    for chunk in os.getenv("ADMIN_IDS", "").replace(" ", "").split(","):
-        if chunk.lstrip("-").isdigit():
+    for chunk in os.getenv("ADMIN_IDS", "").split(","):
+        chunk = chunk.strip()
+        if chunk:
+            if not chunk.isdigit() or int(chunk) <= 0:
+                raise SystemExit("ADMIN_IDS must contain positive user ids separated by commas")
             admins.append(int(chunk))
     if not admins:
-        admins = [DEFAULT_ADMIN]
+        raise SystemExit("ADMIN_IDS is empty — explicitly configure the bot owner")
 
     try:
         deadline = int(os.getenv("RUN_DEADLINE", "0") or 0)
@@ -56,9 +55,11 @@ def _load() -> Settings:
         deadline = 0
 
     try:
-        log_channel = int(os.getenv("LOG_CHAT_ID", "-1004458766049") or "-1004458766049")
+        log_channel = int(os.getenv("LOG_CHAT_ID", "0") or "0")
     except ValueError:
-        log_channel = -1004458766049
+        raise SystemExit("LOG_CHAT_ID must be a numeric chat id or empty")
+    if log_channel > 0:
+        raise SystemExit("LOG_CHAT_ID must be a negative channel/group id or empty")
 
     # A persistent volume (Railway) keeps sessions, billing and access state in
     # one place. On Actions DATA_DIR is unset and everything stays in the repo
@@ -70,18 +71,18 @@ def _load() -> Settings:
         bot_token=token,
         api_id=int(os.getenv("TG_API_ID", "6")),
         api_hash=os.getenv("TG_API_HASH", "eb06d4abfb49dc3eeb1aeb98ae0f581e"),
-        admins=tuple(admins),
+        admins=tuple(dict.fromkeys(admins)),
         banner=BASE_DIR / "assets" / "banner.png",
         sessions_dir=data_dir / "sessions",
         logs_dir=data_dir / "logs",
         root=data_dir,
-        channel_link=os.getenv("CHANNEL_LINK", "https://t.me/+XKoOdo2v3igyNTli").strip(),
+        channel_link=os.getenv("CHANNEL_LINK", "").strip(),
         log_channel_id=log_channel,
         run_deadline=deadline,
-        cloudtips_layout=os.getenv("CLOUDTIPS_LAYOUT", "a5139821").strip(),
+        cloudtips_layout=os.getenv("CLOUDTIPS_LAYOUT", "").strip(),
         cashier_token=os.getenv("CASHIER_TOKEN", "").strip(),
         # the event pager: numeric id or public username, resolved at startup
-        feed_chat=os.getenv("LOG_FEED", "").strip() or "@ru_reports",
+        feed_chat=os.getenv("LOG_FEED", "").strip(),
         xrocket_key=os.getenv("XROCKET_API_KEY", "").strip(),
     )
 
