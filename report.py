@@ -169,6 +169,14 @@ async def preview_target(pool: SessionPool, kind: str, target: str) -> dict:
         "status": "syntax",
         "title": normalise(target),
         "owner": "—",
+        "content": "",
+        "created_at": None,
+        "last_active": None,
+        "views": None,
+        "forwards": None,
+        "members_count": None,
+        "is_bot": False,
+        "entity_id": None,
     }
     if resolved_kind in ("web", "au"):
         return preview
@@ -193,14 +201,28 @@ async def preview_target(pool: SessionPool, kind: str, target: str) -> dict:
                          or getattr(message, "sender_chat", None))
                 preview["title"] = _preview_label(chat) if chat else chat_ref
                 preview["owner"] = _preview_label(owner) if owner else "—"
+                preview["content"] = (getattr(message, "text", None)
+                                      or getattr(message, "caption", None)
+                                      or "")[:4000]
+                preview["created_at"] = getattr(message, "date", None)
+                preview["views"] = getattr(message, "views", None)
+                preview["forwards"] = getattr(message, "forwards", None)
+                preview["entity_id"] = getattr(chat, "id", None) if chat else None
             elif resolved_kind in ("channel", "group"):
                 chat = await client.get_chat(normalise(target))
                 preview["title"] = _preview_label(chat)
                 preview["owner"] = _preview_label(chat)
+                preview["created_at"] = getattr(chat, "date", None)
+                preview["members_count"] = getattr(chat, "members_count", None)
+                preview["entity_id"] = getattr(chat, "id", None)
             else:
                 user = await client.get_users(normalise(target))
                 preview["title"] = _preview_label(user)
                 preview["owner"] = _preview_label(user)
+                preview["created_at"] = getattr(user, "date", None)
+                preview["last_active"] = getattr(user, "last_online_date", None)
+                preview["is_bot"] = bool(getattr(user, "is_bot", False))
+                preview["entity_id"] = getattr(user, "id", None)
         preview["status"] = "ok"
     except Exception as exc:
         log.info("target preview failed for %r: %s", target, type(exc).__name__)

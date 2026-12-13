@@ -62,6 +62,7 @@ with patch("dotenv.load_dotenv", return_value=False):
     import referrals
     import state_store
     import subs
+    import target_analysis
     import users
     import web_report
     import xrocket
@@ -87,6 +88,7 @@ class SecurityTests(unittest.IsolatedAsyncioTestCase):
                                 sessions_dir=self.root / "sessions", logs_dir=self.root / "logs",
                                 xrocket_key="offline-key", cloudtips_layout="offline-layout")
         modules = (billing, binding, captcha, cashier, events, history, main, metrics,
+                   target_analysis,
                    notes, promos, referrals, subs, users, xrocket)
         for module in modules:
             self.start_patch(patch.object(module, "settings", self.settings))
@@ -544,6 +546,16 @@ class SecurityTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(preview["status"], "syntax")
         self.assertEqual(preview["kind"], "message")
+
+    def test_target_analysis_bounds_and_freshness_proxy(self):
+        result = target_analysis._parse(
+            '{"score": 140, "confidence": -4, "reason": "fresh", "signals": ["x"]}'
+        )
+        self.assertEqual(result["score"], 100)
+        self.assertEqual(result["confidence"], 0)
+        score, signal = target_analysis._age_score({"entity_id": -8000000000})
+        self.assertEqual(score, 68)
+        self.assertIn("Telegram ID", signal)
 
     def test_unknown_report_menu_does_not_pick_arbitrary_reason(self):
         result = SimpleNamespace(options=[

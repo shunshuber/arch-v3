@@ -33,6 +33,7 @@ import events
 import grants
 import guard
 import history
+import target_analysis
 import xrocket
 import metrics
 import monitor as monitoring
@@ -1515,12 +1516,24 @@ async def queue_target_preview(chat_id: int, user_id: int, kind: str,
         log.exception("target preview failed for %s", target)
         preview = {"target": target, "kind": resolved_kind,
                    "status": "unavailable", "title": "—", "owner": "—"}
-    finally:
+    if user_id in settings.admins:
         try:
-            await api.call(http, "deleteMessage", chat_id=chat_id,
-                           message_id=probe["message_id"])
+            await api.call(http, "editMessageText", chat_id=chat_id,
+                           message_id=probe["message_id"],
+                           text="Проверка цели завершена. Анализирую метаданные…",
+                           parse_mode="HTML")
+            preview["ai"] = await asyncio.wait_for(
+                target_analysis.analyze(preview), timeout=18.0,
+            )
         except Exception:
-            pass
+            log.exception("admin target analysis failed for %s", target)
+            preview["ai"] = None
+
+    try:
+        await api.call(http, "deleteMessage", chat_id=chat_id,
+                       message_id=probe["message_id"])
+    except Exception:
+        pass
 
     preview["kind_label"] = ui.TARGET_LABELS.get(resolved_kind, resolved_kind)
     QUEUED[chat_id] = (resolved_kind, target)

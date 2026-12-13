@@ -256,6 +256,24 @@ def target_preview_caption(preview: dict) -> str:
         f"<b>Статус:</b> {escape(status_labels.get(status, status))}\n\n"
         "Проверьте данные и подтвердите отправку."
     )
+    ai = preview.get("ai")
+    if "ai" in preview and isinstance(ai, dict):
+        score = ai.get("score")
+        confidence = ai.get("confidence")
+        if isinstance(score, int) and isinstance(confidence, int):
+            body += (
+                f"\n\n<b>Нейрооценка блокировки:</b> <code>{score}%</code>\n"
+                f"<b>Уверенность:</b> {confidence}%\n"
+                f"<b>Вывод:</b> {escape(str(ai.get('reason') or '—'))}"
+            )
+            signals = [str(item) for item in ai.get("signals") or []]
+            if signals:
+                body += "\n<b>Сигналы:</b> " + escape("; ".join(signals[:4]))
+            body += "\n\n<i>Это прогноз модели, а не гарантия решения Telegram.</i>"
+        else:
+            body += "\n\n<b>Нейроанализ:</b> временно недоступен."
+    elif "ai" in preview:
+        body += "\n\n<b>Нейроанализ:</b> временно недоступен."
     return sanitize(body, limit=1024)
 
 
