@@ -267,6 +267,20 @@ async def _fetch_message_text(pool: SessionPool, target: str) -> str:
     return ""
 
 
+async def generate_note(pool: SessionPool, target: str, kind: str, reason_key: str) -> str:
+    """Generate a complaint text for the note step."""
+    message_text = ""
+    if kind_for_target(kind, target) == "message":
+        message_text = await _fetch_message_text(pool, target)
+    reason_label = REASON_LABELS.get(reason_key, reason_key)
+    context = message_text
+    if not context:
+        # no message body available: give the model the reason/target type only
+        target_kind = kind_for_target(kind, target)
+        context = f"Тип цели: {target_kind}. Причина: {reason_label}."
+    return await complaint.generate(context, reason=reason_label)
+
+
 async def run(
     pool: SessionPool,
     target: str,
@@ -294,7 +308,7 @@ async def run(
     raw_note = (note or "").strip()
 
     generated = ""
-    if kind == "message":
+    if not raw_note and kind == "message":
         message_text = await _fetch_message_text(pool, target)
         generated = await complaint.generate(
             message_text,

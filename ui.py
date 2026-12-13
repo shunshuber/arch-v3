@@ -148,6 +148,7 @@ REASON_BUTTONS: tuple[Row, ...] = (
 )
 
 NOTE_BUTTONS: tuple[Row, ...] = (
+    (("🤖 Сгенерировать", "note:gen", "primary"),),
     (("⏭ Без текста", "note:skip", None),),
 )
 
@@ -1028,6 +1029,7 @@ def note_buttons(items: list[dict]) -> tuple[Row, ...]:
         ((f"📝 {sanitize(item['title'], limit=32)}", f"note:t:{index}", None),)
         for index, item in enumerate(items)
     ]
+    rows.append((("🤖 Сгенерировать", "note:gen", "primary"),))
     rows.append((("⏭ Без текста", "note:skip", None),))
     return tuple(rows)
 

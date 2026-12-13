@@ -1883,6 +1883,33 @@ async def handle_callback(cb: dict) -> None:
                                limit=4000))
         return
 
+    if data == "note:gen":
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"],
+                       text="Генерирую текст...")
+        AWAIT_NOTE.discard(chat_id)
+        entry = READY.pop(chat_id, None)
+        if entry is None:
+            return
+        kind, target, reason = entry
+        wait_msg = await api.call(http, "sendMessage", chat_id=chat_id,
+                                  text="⏳ Генерирую текст жалобы...", parse_mode="HTML")
+        async with session_lock:
+            generated = await report.generate_note(pool, target, kind, reason)
+        try:
+            await api.call(http, "deleteMessage", chat_id=chat_id,
+                           message_id=wait_msg["message_id"])
+        except Exception:
+            pass
+        if not generated:
+            READY[chat_id] = entry
+            AWAIT_NOTE.add(chat_id)
+            await api.send_prompt(http, chat_id,
+                                  ui.note_prompt() + "\n\n⚠️ Не удалось сгенерировать. Попробуйте ещё раз или введите текст.",
+                                  ui.note_buttons(notes.items(user_id)))
+            return
+        await run_job(chat_id, target, kind, reason, generated)
+        return
+
     if data == "note:skip":
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
         AWAIT_NOTE.discard(chat_id)
