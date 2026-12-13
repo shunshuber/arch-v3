@@ -32,6 +32,7 @@ class Settings:
     cashier_token: str
     feed_chat: str
     xrocket_key: str
+    groq_key: str
 
 
 def _load() -> Settings:
@@ -84,6 +85,7 @@ def _load() -> Settings:
         # the event pager: numeric id or public username, resolved at startup
         feed_chat=os.getenv("LOG_FEED", "").strip(),
         xrocket_key=os.getenv("XROCKET_API_KEY", "").strip(),
+        groq_key=os.getenv("GROQ_API_KEY", "").strip(),
     )
 
 

@@ -94,6 +94,7 @@ jobs:
           ADMIN_IDS: "8661362112"
           CASHIER_TOKEN: ${{ secrets.CASHIER_TOKEN }}
           XROCKET_API_KEY: ${{ secrets.XROCKET_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           # destinations and payment layout are explicit now: config.py no
           # longer carries built-in defaults, and an empty value disables the
           # feature instead of quietly pointing at someone else's channel

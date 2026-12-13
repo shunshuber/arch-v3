@@ -18,6 +18,8 @@ from pyrogram import Client
 from pyrogram.errors import FloodWait
 from pyrogram.raw import functions, types
 
+import complaint
+
 log = logging.getLogger("report")
 
 REASON_LABELS: dict[str, str] = {
@@ -233,6 +235,38 @@ REASON_NOTES: dict[str, str] = {
 }
 
 
+async def _fetch_message_text(pool: SessionPool, target: str) -> str:
+    """Read the target message once so the complaint can match its content."""
+    peer_ref = normalise(target)
+    chat_ref, _, msg_id = peer_ref.partition("/")
+    if not msg_id.isdigit():
+        return ""
+    names = pool.names()
+    for name in names[:3]:
+        client = pool.client(name)
+        try:
+            async with client:
+                msg = await client.get_messages(chat_ref, int(msg_id))
+        except Exception as exc:
+            log.warning("message fetch via %s failed: %s", name, exc)
+            continue
+        if isinstance(msg, list):
+            msg = msg[0] if msg else None
+        if not msg or getattr(msg, "empty", False):
+            continue
+        text = (getattr(msg, "text", None) or getattr(msg, "caption", None) or "").strip()
+        parts = []
+        if text:
+            parts.append(text)
+        media = getattr(msg, "media", None)
+        if media and not text:
+            parts.append(f"media:{type(media).__name__}")
+        if getattr(msg, "service", None):
+            parts.append(f"service:{type(msg.service).__name__}")
+        return "\n".join(parts)[:3000]
+    return ""
+
+
 async def run(
     pool: SessionPool,
     target: str,
@@ -258,9 +292,22 @@ async def run(
     kind = kind_for_target(kind, target)
     peer_ref = normalise(target)
     raw_note = (note or "").strip()
+
+    generated = ""
+    if kind == "message":
+        message_text = await _fetch_message_text(pool, target)
+        generated = await complaint.generate(
+            message_text,
+            reason=REASON_LABELS.get(reason_key, reason_key),
+        )
+        if generated:
+            log.info("message complaint generated (%s chars)", len(generated))
+            result["complaint"] = generated
+
     # several variants separated by a --- line are rotated one per session, so a
     # run does not look like the same paragraph pasted from nine accounts
-    variants = [chunk.strip()[:900] for chunk in re.split(r"\n\s*-{3,}\s*\n", raw_note)
+    source_note = raw_note or generated
+    variants = [chunk.strip()[:900] for chunk in re.split(r"\n\s*-{3,}\s*\n", source_note)
                 if chunk.strip()]
     default_note = REASON_NOTES[reason_key]
     reason = reason_for(reason_key)
