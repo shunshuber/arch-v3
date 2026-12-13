@@ -95,6 +95,17 @@ def normalise(target: str) -> str:
     return value.lower()
 
 
+def message_reference(target: str) -> tuple[str, int] | None:
+    """Return a Pyrogram peer reference and message id from a Telegram link."""
+    value = normalise(target)
+    parts = value.split("/")
+    if len(parts) == 2 and parts[1].isdigit():
+        return parts[0], int(parts[1])
+    # Private/supergroup links use t.me/c/<internal-id>/<message-id>.
+    if len(parts) == 3 and parts[0] == "c" and all(part.isdigit() for part in parts[1:]):
+        return f"-100{parts[1]}", int(parts[2])
+    return None
+
 def kind_for_target(kind: str, target: str) -> str:
     """A link carrying a message id is a message report, whatever button was hit.
 
@@ -237,16 +248,16 @@ REASON_NOTES: dict[str, str] = {
 
 async def _fetch_message_text(pool: SessionPool, target: str) -> str:
     """Read the target message once so the complaint can match its content."""
-    peer_ref = normalise(target)
-    chat_ref, _, msg_id = peer_ref.partition("/")
-    if not msg_id.isdigit():
+    reference = message_reference(target)
+    if reference is None:
         return ""
+    chat_ref, message_id = reference
     names = pool.names()
     for name in names[:3]:
         client = pool.client(name)
         try:
             async with client:
-                msg = await client.get_messages(chat_ref, int(msg_id))
+                msg = await client.get_messages(chat_ref, message_id)
         except Exception as exc:
             log.warning("message fetch via %s failed: %s", name, exc)
             continue
@@ -272,12 +283,11 @@ async def generate_note(pool: SessionPool, target: str, kind: str, reason_key: s
     message_text = ""
     if kind_for_target(kind, target) == "message":
         message_text = await _fetch_message_text(pool, target)
+        if not message_text:
+            log.warning("message content unavailable; refusing to generate from template")
+            return ""
     reason_label = REASON_LABELS.get(reason_key, reason_key)
-    context = message_text
-    if not context:
-        # no message body available: give the model the reason/target type only
-        target_kind = kind_for_target(kind, target)
-        context = f"Тип цели: {target_kind}. Причина: {reason_label}."
+    context = message_text or f"Тип цели: {kind_for_target(kind, target)}."
     return await complaint.generate(context, reason=reason_label)
 
 
@@ -335,12 +345,13 @@ async def run(
             async with client:
                 # raw calls take InputPeer, not the high-level User/Chat objects
                 if kind == "message":
-                    chat_ref, _, msg_id = peer_ref.partition("/")
-                    if not msg_id.isdigit():
+                    reference = message_reference(target)
+                    if reference is None:
                         raise ValueError("ссылка на сообщение без номера")
+                    chat_ref, msg_id = reference
                     peer = await client.resolve_peer(chat_ref)
                     await _report_message(client, report_message, peer,
-                                          int(msg_id), reason_key, session_note)
+                                          msg_id, reason_key, session_note)
                 else:
                     peer = await client.resolve_peer(peer_ref)
                     await client.invoke(
