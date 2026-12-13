@@ -818,7 +818,11 @@ def sending_caption(frame: int, done: int, total: int) -> str:
 def summary_text(result: dict, reason_label: str = "") -> str:
     lines = [f"<b>Успешно:</b> {result['ok']} из {result['total']}"]
     if reason_label:
-        lines.append(f"<b>Причина:</b> {reason_label}")
+        lines.append(f"<b>Причина:</b> {escape(reason_label)}")
+    numbers = [str(entry.get("number")) for entry in result.get("entries") or []
+               if entry.get("number")]
+    if numbers:
+        lines.append(f"<b>Номер обращения:</b> {escape(', '.join(numbers))}")
     return sanitize("\n".join(lines), limit=1024)
 
 def cooldown_caption(kind: str, wait: int) -> str:
