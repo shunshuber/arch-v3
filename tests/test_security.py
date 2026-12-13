@@ -15,6 +15,7 @@ import tarfile
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,10 +57,12 @@ with patch("dotenv.load_dotenv", return_value=False):
     import metrics
     import notes
     import promos
+    import report
     import referrals
     import state_store
     import subs
     import users
+    import web_report
     import xrocket
 
 BASE_SETTINGS = config.settings
@@ -468,6 +471,52 @@ class SecurityTests(unittest.IsolatedAsyncioTestCase):
         await main.handle_message({"message_id": 1, "chat": {"id": 2},
                                    "from": {"id": 2}, "text": "/start"})
         menu.assert_awaited_once()
+
+    async def test_group_message_is_rejected_without_creating_state(self):
+        await main.handle_message({"message_id": 1, "chat": {"id": -20},
+                                   "from": {"id": 2}, "text": "/start"})
+        self.assertIn(("sendMessage", {"chat_id": -20,
+                                        "text": main.ui.private_only_caption(),
+                                        "parse_mode": "HTML"}), self.api.calls)
+        self.assertNotIn(-20, main.WAITING)
+
+    async def test_single_channel_gate_does_not_require_log_channel(self):
+        self.start_patch(patch.object(main.access, "enabled", return_value=True))
+        self.start_patch(patch.object(main.log_access, "enabled", return_value=False))
+        self.start_patch(patch.object(main.access, "issue",
+                                      AsyncMock(return_value="https://example.invalid/invite")))
+        self.start_patch(patch.object(main.access, "revoke_later", AsyncMock()))
+        paint = AsyncMock()
+        self.start_patch(patch.object(main, "paint", paint))
+        await main.show_gate(2)
+        paint.assert_awaited_once_with(
+            2, None, main.ui.gate_single_caption(),
+            main.ui.gate_single_buttons("https://example.invalid/invite"),
+        )
+
+    def test_web_200_form_is_not_success(self):
+        self.assertEqual(
+            web_report.response_verdict(200, '<form id="support_form"><textarea name="message"></textarea></form>'),
+            (False, "support form returned without confirmation"),
+        )
+        self.assertEqual(web_report.response_verdict(200, "Thank you, your message was sent."), (True, "ok"))
+
+    def test_private_message_links_use_message_reporting(self):
+        self.assertEqual(
+            report.message_reference("https://t.me/c/123456/78"),
+            ("-100123456", 78),
+        )
+        self.assertEqual(
+            report.kind_for_target("channel", "https://t.me/c/123456/78"),
+            "message",
+        )
+
+    def test_unknown_report_menu_does_not_pick_arbitrary_reason(self):
+        result = SimpleNamespace(options=[
+            SimpleNamespace(text="Report by report id", option=b"meta"),
+            SimpleNamespace(text="A label Telegram added later", option=b"new"),
+        ])
+        self.assertIsNone(report._pick_option(result, "spam"))
 
     def test_migration_does_not_restore_revoked_lifetime(self):
         subs.grant_forever(2)

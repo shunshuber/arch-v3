@@ -159,11 +159,23 @@ GATE = (
     "• дополнительный канал"
 )
 
+GATE_SINGLE = (
+    "<blockquote>⛄️ <b>Доступ к боту</b></blockquote>\n\n"
+    "Для работы с ботом требуется подписка на канал сообщества."
+)
+
 def gate_buttons(main_link: str, logs_link: str) -> tuple[Row, ...]:
     return (
         (("Основной", main_link, "primary"),
          ("Логи", logs_link, "primary")),
         (("✅ Проверить подписку на оба канала", "gates:check", None),),
+    )
+
+
+def gate_single_buttons(main_link: str) -> tuple[Row, ...]:
+    return (
+        (("📡 Подписаться на канал", main_link, "primary"),),
+        (("✅ Проверить подписку", "gate:check", None),),
     )
 
 GATE2 = (
@@ -604,6 +616,10 @@ def gate_caption() -> str:
     return sanitize(GATE, limit=1024)
 
 
+def gate_single_caption() -> str:
+    return sanitize(GATE_SINGLE, limit=1024)
+
+
 def gate2_caption() -> str:
     return sanitize(GATE2, limit=1024)
 
@@ -800,6 +816,14 @@ def progress_text(done: int, total: int) -> str:
     return sanitize(
         f"⏳ <b>Обработка</b>\n<code>{done} / {total}</code>",
         limit=200,
+    )
+
+
+def private_only_caption() -> str:
+    return sanitize(
+        "<blockquote>⛄️ <b>Откройте личный диалог</b></blockquote>\n\n"
+        "Работа бота доступна только в личной переписке.",
+        limit=512,
     )
 
 

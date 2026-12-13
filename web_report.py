@@ -67,6 +67,25 @@ REASON_TEXT = {
 }
 
 
+def response_verdict(status: int, body: str) -> tuple[bool, str]:
+    """Classify the support response without treating every 200 as success."""
+    if status != 200:
+        return False, f"http {status}"
+    lowered = body.lower()
+    if any(marker in lowered for marker in (
+        "thank you", "message sent", "request submitted", "successfully sent",
+    )):
+        return True, "ok"
+    # A redirect or a success document may omit a fixed phrase. It must still
+    # stop looking like the untouched support form; otherwise a captcha/error
+    # page was previously counted as a successful complaint.
+    if "support_form" not in lowered \
+            and 'name="message"' not in lowered \
+            and "support_problem" not in lowered:
+        return True, "ok"
+    return False, "support form returned without confirmation"
+
+
 def _rand_email() -> str:
     name = random.choice(NAMES)
     last = random.choice(LAST)
@@ -134,11 +153,7 @@ async def _send_one(
             allow_redirects=True,
         ) as resp:
             body = await resp.text(errors="ignore")
-            ok = resp.status == 200 and ("thank" in body.lower() or "support" in body.lower() or len(body) > 0)
-            # telegram.org/support usually returns 200 on success page
-            if resp.status == 200:
-                return True, "ok"
-            return False, f"http {resp.status}"
+            return response_verdict(resp.status, body)
     except Exception as e:
         return False, type(e).__name__
 

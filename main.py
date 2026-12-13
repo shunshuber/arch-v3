@@ -305,18 +305,25 @@ async def show_admin_monitors(chat_id: int, message_id: int | None = None) -> No
 
 
 async def show_gate(chat_id: int, message_id: int | None = None) -> None:
-    if not access.enabled() or not log_access.enabled():
+    if not access.enabled():
         await paint(chat_id, message_id, ui.maintenance_caption(), ())
         return
     if http is None:
         return
     main_link = await access.issue(http, chat_id)
+    if not main_link:
+        await paint(chat_id, message_id, ui.gate_unavailable(), ())
+        return
+    if not log_access.enabled():
+        await access.revoke_later(http, main_link, gating.INVITE_TTL)
+        await paint(chat_id, message_id, ui.gate_single_caption(),
+                    ui.gate_single_buttons(main_link))
+        return
+
     logs_link = await log_access.issue(http, chat_id)
-    if not main_link or not logs_link:
+    if not logs_link:
         if main_link:
             await access.revoke(http, main_link)
-        if logs_link:
-            await log_access.revoke(http, logs_link)
         await paint(chat_id, message_id, ui.gate_unavailable(), ())
         return
     await access.revoke_later(http, main_link, gating.INVITE_TTL)
@@ -869,6 +876,9 @@ async def issue_invites(chat_id: int, user_id: int) -> None:
     """Issue both mandatory channel links in one action."""
     if http is None:
         return
+    if not log_access.enabled():
+        await issue_invite(chat_id, user_id)
+        return
     first = await access.issue(http, user_id)
     second = await log_access.issue(http, user_id)
     if not first or not second:
@@ -1133,6 +1143,10 @@ async def handle_message(msg: dict) -> None:
     user_id = author.get("id") or chat_id
     text = (msg.get("text") or msg.get("caption") or "").strip()
     log.info("rx message %s in %s: %r", msg["message_id"], chat_id, text[:80])
+    if chat_id != user_id:
+        await api.call(http, "sendMessage", chat_id=chat_id,
+                       text=ui.private_only_caption(), parse_mode="HTML")
+        return
     admin_commands = ("/admin", "/grant", "/revoke", "/paid", "/promo",
                       "/allow", "/unallow", "/allowlist", "/dump", "/backup")
     if (user_id in settings.admins and chat_id != user_id
@@ -1617,6 +1631,11 @@ async def handle_callback(cb: dict) -> None:
     message = cb.get("message") or {}
     chat_id = (message.get("chat") or {}).get("id")
     message_id = message.get("message_id")
+
+    if chat_id is not None and chat_id != user_id:
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"],
+                       text="Откройте личный диалог с ботом.", show_alert=True)
+        return
 
     async def edit(caption: str, buttons) -> None:
         if not chat_id:

@@ -116,8 +116,11 @@ def kind_for_target(kind: str, target: str) -> str:
     """
     if kind in ("message", "web", "au"):
         return kind
-    _, separator, tail = normalise(target).partition("/")
-    if separator and tail.isdigit():
+    # A user can paste a message link after choosing a broader target button.
+    # Handle both public username/message links and private /c/... links here;
+    # otherwise the peer-report path receives a message URL and fails later
+    # with UsernameInvalid instead of using messages.report.
+    if message_reference(target) is not None:
         return "message"
     return kind
 
@@ -197,9 +200,11 @@ def _pick_option(result, reason_key: str) -> bytes | None:
     if chosen is None:
         chosen = find(_REASON_HINTS.get(reason_key, ()), False)
     if chosen is None:
-        # a catch-all is safer than picking a wrong specific reason
+        # A catch-all is safer than picking a wrong specific reason. If the
+        # server changed its labels and even the catch-all is unavailable,
+        # fail closed instead of silently filing the wrong category.
         chosen = find(_REASON_EXACT["other"] + ("i don't like it", "мне не нравится"), True)
-    return chosen or options[0].option
+    return chosen
 
 
 async def _report_message(client, request, peer, msg_id: int, reason_key: str,
