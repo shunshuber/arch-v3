@@ -19,7 +19,9 @@ from botapi import BotAPI
 log = logging.getLogger("gate")
 
 INVITE_TTL = 60
-CACHE_TTL = 30
+# Membership is deliberately checked on every access attempt. Telegram status
+# changes must take effect immediately after a user leaves a required channel.
+CACHE_TTL = 0
 MEMBER_STATES = {"creator", "administrator", "member"}
 
 
@@ -65,17 +67,12 @@ class Gate:
         # unbound channel means the gate cannot verify anything: fail closed
         if not self.enabled():
             return False
-        now = time.monotonic()
-        cached = self._cache.get(user_id)
-        if cached and not refresh and now - cached[0] < CACHE_TTL:
-            return cached[1]
         try:
             status = await self._status(session, user_id)
         except Exception as exc:
             log.warning("membership check failed for %s: %s", user_id, exc)
-            return bool(cached and not refresh and now - cached[0] < CACHE_TTL and cached[1])
+            return False
         ok = status in MEMBER_STATES
-        self._cache[user_id] = (now, ok)
         return ok
 
     async def issue(self, session: ClientSession, user_id: int) -> str | None:
