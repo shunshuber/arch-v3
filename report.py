@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import logging
 import re
+from html import unescape
 from pathlib import Path
 
+import aiohttp
 from pyrogram import Client
 from pyrogram.errors import FloodWait
 from pyrogram.raw import functions, types
@@ -275,7 +277,46 @@ async def _fetch_message_text(pool: SessionPool, target: str) -> str:
         if getattr(msg, "service", None):
             parts.append(f"service:{type(msg.service).__name__}")
         return "\n".join(parts)[:3000]
+    public_text = await _fetch_public_message_text(target)
+    if public_text:
+        return public_text
     return ""
+
+
+async def _fetch_public_message_text(target: str) -> str:
+    """Fallback for public posts when an MTProto session cannot read them."""
+    value = normalise(target)
+    parts = value.split("/")
+    if len(parts) != 2 or not parts[1].isdigit() or parts[0] == "c":
+        return ""
+    url = f"https://t.me/{value}"
+    try:
+        timeout = aiohttp.ClientTimeout(total=15)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(url, headers={"User-Agent": "Mozilla/5.0"}) as response:
+                if response.status != 200:
+                    return ""
+                html = await response.text(errors="ignore")
+    except Exception as exc:
+        log.warning("public message fetch failed: %s", exc)
+        return ""
+
+    match = re.search(
+        r'<div class="tgme_widget_message_text[^>]*>(.*?)</div>',
+        html,
+        re.I | re.S,
+    )
+    if not match:
+        match = re.search(
+            r'<meta[^>]+(?:property|name)="(?:og:description|description)"'
+            r'[^>]+content="([^"]*)"',
+            html,
+            re.I | re.S,
+        )
+    if not match:
+        return ""
+    text = re.sub(r"<[^>]+>", " ", match.group(1))
+    return re.sub(r"\s+", " ", unescape(text)).strip()[:3000]
 
 
 async def generate_note(pool: SessionPool, target: str, kind: str, reason_key: str) -> str:
