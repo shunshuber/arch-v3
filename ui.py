@@ -897,9 +897,18 @@ def sending_caption(frame: int, done: int, total: int, ok: int = 0,
 
 
 def summary_text(result: dict, reason_label: str = "") -> str:
-    lines = [f"<b>Успешно:</b> {result['ok']} из {result['total']}"]
+    ok = max(0, int(result.get("ok") or 0))
+    failed = max(0, int(result.get("failed") or 0))
+    total = max(0, int(result.get("total") or 0))
+    lines = [
+        "<blockquote>⛄️ <b>Обращение обработано</b></blockquote>",
+        f"<b>Успешно:</b> {ok} из {total}",
+        f"<b>Без результата:</b> {failed}",
+    ]
     if reason_label:
         lines.append(f"<b>Причина:</b> {escape(reason_label)}")
+    if result.get("elapsed") is not None:
+        lines.append(f"<b>Время:</b> {max(0.0, float(result.get('elapsed') or 0)):.1f} сек")
     numbers = [str(entry.get("number")) for entry in result.get("entries") or []
                if entry.get("number")]
     if numbers:
