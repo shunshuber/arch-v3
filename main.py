@@ -40,6 +40,7 @@ import report
 import subs
 import ui
 import users
+import au_report
 import web_report
 from botapi import BotAPI
 from config import settings
@@ -318,6 +319,26 @@ async def show_subscription(chat_id: int, user_id: int,
                 ui.sub_method_buttons(billing.card_enabled(), xrocket.enabled()))
 
 
+async def show_premium(chat_id: int, user_id: int,
+                       message_id: int | None = None) -> None:
+    """Three states: no base term, base without premium, premium live."""
+    if not subs.active(user_id):
+        await paint(chat_id, message_id, ui.premium_locked_caption(),
+                    ui.PREMIUM_LOCKED_BUTTONS)
+        return
+    _, base_label = subs.status(user_id)
+    _, premium_label = subs.premium_status(user_id)
+    if subs.premium_active(user_id):
+        await paint(chat_id, message_id, ui.premium_methods_caption(),
+                    ui.PREMIUM_BUTTONS)
+        return
+    price = price_for("ct" if billing.card_enabled() else "crypto",
+                      subs.PREMIUM_KEY, user_id)
+    await paint(chat_id, message_id,
+                ui.premium_offer_caption(base_label, premium_label, price),
+                ui.PREMIUM_LOCKED_BUTTONS)
+
+
 async def show_captcha(chat_id: int, user_id: int, message_id: int | None = None,
                        wrong: bool = False) -> None:
     a, b, options = captcha.issue(user_id)
@@ -329,22 +350,27 @@ async def show_captcha(chat_id: int, user_id: int, message_id: int | None = None
 # payments
 # --------------------------------------------------------------------------
 
+def price_for(method: str, key: str, user_id: int) -> str:
+    """Price string for one tariff in the unit the method bills in."""
+    percent, _ = promos.discount_for(user_id)
+    rub = promos.apply(percent, subs.rub_price(key))
+    if method == "xtr":
+        return f"{subs.stars_price(key)} ⭐"
+    if method == "ct":
+        # the card sum carries the user's kopecks, show it exactly
+        return f"{billing.card_amount(user_id, key, rub):.2f} ₽"
+    return f"{rub} ₽"
+
+
 def plan_buttons(method: str, user_id: int):
     items = []
-    percent, _ = promos.discount_for(user_id)
     for key in subs.ORDER:
+        if key == subs.PREMIUM_KEY:
+            # premium is a second term with its own screen; putting it into the
+            # base plan list would sell it to users without a base subscription
+            continue
         pl = subs.plan(key)
-        rub = promos.apply(percent, subs.rub_price(key))
-        if method == "xtr":
-            price = f"{subs.stars_price(key)} ⭐"
-        elif method == "ct":
-            # the card sum carries the user's kopecks, show it exactly
-            price = f"{billing.card_amount(user_id, key, rub):.2f} ₽"
-        elif method == "crypto":
-            price = f"{rub} ₽"
-        else:
-            price = f"{rub} ₽"
-        items.append((key, pl["label"], price))
+        items.append((key, pl["label"], price_for(method, key, user_id)))
     return ui.sub_plan_buttons(method, tuple(items))
 
 
@@ -355,6 +381,9 @@ async def start_payment(chat_id: int, user_id: int, method: str, key: str) -> st
     pl = subs.plan(key)
     if pl is None:
         return "no_plan"
+    if key == subs.PREMIUM_KEY and not subs.active(user_id):
+        # premium on top of nothing unlocks nothing: sell the base term first
+        return "need_base"
     log.info("payment: uid=%s method=%s plan=%s", user_id, method, key)
     percent, _ = promos.discount_for(user_id)
     if method == "xtr":
@@ -427,6 +456,49 @@ async def billing_callback(cb: dict, data: str, chat_id: int, user_id: int,
                        show_alert=not paid)
         if paid:
             await show_menu(chat_id, message_id)
+        return
+
+    if data == "prem:shop":
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        if not subs.active(user_id):
+            await api.call(http, "sendMessage", chat_id=chat_id,
+                           text=ui.pay_answer("need_base"), parse_mode="HTML")
+            await show_premium(chat_id, user_id, message_id)
+            return
+        _, base_label = subs.status(user_id)
+        _, premium_label = subs.premium_status(user_id)
+        method = "ct" if billing.card_enabled() else ("crypto" if xrocket.enabled() else "xtr")
+        await edit(
+            ui.premium_offer_caption(base_label, premium_label,
+                                     price_for(method, subs.PREMIUM_KEY, user_id)),
+            ui.premium_method_buttons(billing.card_enabled(), xrocket.enabled()))
+        return
+
+    if data.startswith("prem:pm:"):
+        method = data.rsplit(":", 1)[1]
+        if method not in ui.SUB_METHOD_LABELS:
+            return
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        if method == "nft":
+            await edit(ui.nft_caption(), ui.nft_pay_buttons())
+            return
+        await edit(ui.premium_plan_caption(),
+                   ui.premium_plan_buttons(
+                       method, price_for(method, subs.PREMIUM_KEY, user_id)))
+        return
+
+    if data.startswith("prem:buy:"):
+        method = data.rsplit(":", 1)[1]
+        try:
+            answer = await start_payment(chat_id, user_id, method, subs.PREMIUM_KEY)
+        except Exception:
+            log.exception("premium invoice failed: %s", method)
+            answer = "sending_failed"
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"],
+                       text=ui.pay_answer(answer),
+                       show_alert=answer not in ("invoice_sent", "card_sent",
+                                                 "stars_link", "crypto_sent",
+                                                 "nft_sent"))
         return
 
     if data.startswith("sub:pm:"):
@@ -1186,6 +1258,11 @@ async def handle_message(msg: dict) -> None:
         return
 
     QUEUED[chat_id] = (report.kind_for_target(kind, text), text)
+    if kind == "au":
+        # eSafety has four separate portals; the type is chosen before the text
+        await api.send_menu(http, chat_id, settings.banner,
+                            ui.au_types_caption(), ui.AU_BUTTONS)
+        return
     await api.send_menu(http, chat_id, settings.banner,
                         ui.reason_caption(), ui.REASON_BUTTONS)
 
@@ -1292,6 +1369,12 @@ async def _run_job(chat_id: int, target: str, kind: str, reason: str,
         await paint(chat_id, None, ui.protected_caption(), ui.TARGET_BUTTONS)
         return
 
+    if kind in ui.PREMIUM_KINDS and not subs.premium_active(chat_id):
+        log.info("job blocked by premium gate: %s", kind)
+        await paint(chat_id, None, ui.premium_locked_caption(),
+                    ui.PREMIUM_LOCKED_BUTTONS)
+        return
+
     if chat_id not in settings.admins:
         wait = cooldowns.left(chat_id, kind)
         if wait > 0:
@@ -1301,8 +1384,9 @@ async def _run_job(chat_id: int, target: str, kind: str, reason: str,
             return
         cooldowns.hit(chat_id, kind)
 
-    is_web = kind == "web"
-    total = web_report.DEFAULT_ATTEMPTS if is_web else pool.count()
+    is_web = kind in ("web", "au")
+    total = (au_report.DEFAULT_ATTEMPTS if kind == "au"
+             else web_report.DEFAULT_ATTEMPTS if is_web else pool.count())
     if not is_web and total == 0:
         log.warning("report skipped for chat %s: empty session pool", chat_id)
         events.report_failed(chat_id, target, "no live sessions")
@@ -1310,8 +1394,10 @@ async def _run_job(chat_id: int, target: str, kind: str, reason: str,
                        text="\u26a0\ufe0f \u041e\u0431\u0440\u0430\u0431\u043e\u0442\u043a\u0430 \u0432\u0440\u0435\u043c\u0435\u043d\u043d\u043e \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u0430.", parse_mode="HTML")
         return
 
+    reason_label = (ui.AU_LABELS.get(reason) if kind == "au"
+                    else report.REASON_LABELS.get(reason, reason))
     events.report_started(chat_id, target, ui.TARGET_LABELS.get(kind, kind),
-                          report.REASON_LABELS.get(reason, reason))
+                          reason_label)
 
     # a fresh bot-owned message: editing the user's own message is not allowed
     status = await api.call(http, "sendMessage", chat_id=chat_id,
@@ -1341,7 +1427,10 @@ async def _run_job(chat_id: int, target: str, kind: str, reason: str,
 
     anim = asyncio.create_task(animate())
     try:
-        if is_web:
+        if kind == "au":
+            result = await au_report.run(target, reason, note,
+                                         attempts=total, on_step=on_step)
+        elif is_web:
             result = await web_report.run(target, reason, note, attempts=total, on_step=on_step)
         else:
             async with session_lock:
@@ -1351,7 +1440,8 @@ async def _run_job(chat_id: int, target: str, kind: str, reason: str,
         state["finished"] = True
         anim.cancel()
 
-    label = report.REASON_LABELS.get(reason, "\u0414\u0440\u0443\u0433\u043e\u0435")
+    label = (ui.AU_LABELS.get(reason) if kind == "au"
+             else report.REASON_LABELS.get(reason, "\u0414\u0440\u0443\u0433\u043e\u0435"))
     await edit(ui.summary_text(result, label))
 
     try:
@@ -1377,7 +1467,7 @@ def write_log(target: str, kind: str, reason: str, result: dict,
         f"Время: {datetime.now():%d.%m.%Y %H:%M:%S}",
         f"Объект: {ui.TARGET_LABELS.get(kind, kind)}",
         f"Цель: {target}",
-        f"Причина: {report.REASON_LABELS.get(reason, reason)}",
+        f"Причина: {report.REASON_LABELS.get(reason, ui.AU_LABELS.get(reason, reason))}",
         "",
         f"Сессий: {result['total']}",
         f"Успешно: {result['ok']}",
@@ -1577,7 +1667,7 @@ async def handle_callback(cb: dict) -> None:
         return
 
     # payment screens stay reachable until the subscription is live
-    if data.startswith("sub:"):
+    if data.startswith(("sub:", "prem:")):
         await billing_callback(cb, data, chat_id, user_id, message_id, edit)
         return
 
@@ -1707,7 +1797,12 @@ async def handle_callback(cb: dict) -> None:
 
     if data == "cat:premium":
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
-        await edit(ui.premium_empty_caption(), ui.PREMIUM_BUTTONS)
+        await show_premium(chat_id, user_id, message_id)
+        return
+
+    if data == "cat:regs":
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        await edit(ui.regulators_caption(), ui.REG_BUTTONS)
         return
 
     if data == "menu:targets":
@@ -1750,6 +1845,11 @@ async def handle_callback(cb: dict) -> None:
         kind = data[4:]
         if kind not in ui.TARGET_LABELS:
             return
+        if kind in ui.PREMIUM_KINDS and not subs.premium_active(user_id):
+            await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"],
+                           text=ui.pay_answer("need_premium"), show_alert=True)
+            await edit(ui.premium_locked_caption(), ui.PREMIUM_LOCKED_BUTTONS)
+            return
         if chat_id not in settings.admins:
             wait = cooldowns.left(chat_id, kind)
             if wait > 0:
@@ -1778,6 +1878,22 @@ async def handle_callback(cb: dict) -> None:
             return
         kind, target = entry
         READY[chat_id] = (kind, target, reason)
+        AWAIT_NOTE.add(chat_id)
+        await api.send_prompt(http, chat_id, ui.note_prompt(),
+                              ui.note_buttons(notes.items(user_id)))
+        return
+
+    if data.startswith("au:"):
+        code = data[3:]
+        if code not in au_report.STREAMS:
+            return
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        entry = QUEUED.pop(chat_id, None)
+        if entry is None:
+            await edit(ui.regulators_caption(), ui.REG_BUTTONS)
+            return
+        kind, target = entry
+        READY[chat_id] = (kind, target, code)
         AWAIT_NOTE.add(chat_id)
         await api.send_prompt(http, chat_id, ui.note_prompt(),
                               ui.note_buttons(notes.items(user_id)))

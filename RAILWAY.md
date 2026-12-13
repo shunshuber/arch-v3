@@ -24,9 +24,38 @@
   `RAILWAY_DEPLOYMENT_OVERLAP_SECONDS=0`;
 - бот переехал: `online as @Arch_V3Bot`, 29 сессий, `paid: 19`, канал привязан,
   карточный и крипто-поллеры запущены;
-- `bot.yml` — `disabled_manually`; кэш `state-48983354317-1` остаётся точкой отката;
-- дальше деплой либо `railway up` из `staging`, либо подключённый к сервису
-  репозиторий (пока не подключён).
+- `bot.yml` — `disabled_manually`; кэш `state-48983354317-1` остаётся точкой отката.
+
+## Возврат на GitHub Actions (13.12.2026)
+
+Railway закрыл деплой на пробном плане: последний деплой — `FAILED`,
+`runtimePick.reason = feature_rejected`, правило `pre-deploy-trial-free`,
+причина — том в сервисе. То есть сервис больше не поднимается, а состояние на
+томе оттуда не выгружается: `railway ssh` не настроен, деплой отклоняется,
+команды скачивания тома в API нет (есть только backup/restore внутри Railway).
+
+Поэтому хостинг вернулся на Actions:
+
+- источник состояния — кэш `state-48983354317-1` (записан 12.12 в 14:37, это
+  момент переезда на Railway). Всё, что успело появиться на Railway за ~9 часов
+  работы, в кэш не попало: Railway-логи хранят только последние ~1.5 часа, а том
+  недоступен. Платёж, оформленный в этом окне, нужно выдать вручную;
+- `bot.yml` включён заново и запущен через `workflow_dispatch`; сервис Railway
+  остановлен (`deploymentStopped: true`), повторный деплой невозможен, так что
+  второй поллер на тот же токен не появится;
+- `DATA_DIR` на Actions не задан: состояние снова живёт в каталоге репозитория и
+  шифруется в кэш шагом `pack state`. `Dockerfile`, `docker-entrypoint.sh`,
+  `railway.json` остаются в репозитории как готовый переезд на Railway Hobby,
+  если пробный план разблокируют.
+
+Проверка после возврата:
+
+```powershell
+gh workflow list --repo shunshuber/arch-v3
+gh run list --repo shunshuber/arch-v3 --workflow arch-v3 --limit 3
+gh run view <run-id> --repo shunshuber/arch-v3 --log | Select-String "online as|paid:|sessions:"
+```
+
 
 ---
 

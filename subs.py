@@ -33,6 +33,10 @@ PLANS: dict[str, dict] = {
 }
 ORDER: tuple[str, ...] = ("d1", "d7", "d30", "d90", "premium", "forever")
 
+# premium is sold as a second, independent term: it lives beside the base
+# record so that buying it can never move the access date of the bot itself
+PREMIUM_KEY = "premium"
+
 STAR_PER_USD = 100      # stars per dollar
 RUB_PER_USD = 100       # fallback anchor
 
@@ -113,9 +117,37 @@ def status(user_id: int) -> tuple[str, str]:
     if user_id in settings.admins:
         return "admin", "без ограничений"
     rec = load().get(str(user_id)) or {}
+    badge = " \U0001f48e" if _premium_left(rec) > 0 else ""
     if rec.get("forever"):
-        return "forever", "бессрочно"
+        return "forever", "бессрочно" + badge
     until = float(rec.get("until") or 0)
+    if until > time.time():
+        return "active", f"до {datetime.fromtimestamp(until):%d.%m.%Y %H:%M}" + badge
+    if until:
+        return "expired", "истекла" + badge
+    return "none", "не активна"
+
+
+def active(user_id: int) -> bool:
+    return status(user_id)[0] in {"admin", "forever", "active"}
+
+
+def _premium_left(rec: dict) -> float:
+    try:
+        return float(rec.get("premium_until") or 0) - time.time()
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def premium_until(user_id: int) -> float:
+    return float((load().get(str(user_id)) or {}).get("premium_until") or 0)
+
+
+def premium_status(user_id: int) -> tuple[str, str]:
+    """(state, label). Premium never depends on the base term."""
+    if user_id in settings.admins:
+        return "admin", "без ограничений"
+    until = premium_until(user_id)
     if until > time.time():
         return "active", f"до {datetime.fromtimestamp(until):%d.%m.%Y %H:%M}"
     if until:
@@ -123,8 +155,28 @@ def status(user_id: int) -> tuple[str, str]:
     return "none", "не активна"
 
 
-def active(user_id: int) -> bool:
-    return status(user_id)[0] in {"admin", "forever", "active"}
+def premium_active(user_id: int) -> bool:
+    if user_id in settings.admins:
+        return True
+    return premium_until(user_id) > time.time()
+
+
+def activate_premium(user_id: int, key: str, method: str, amount: float,
+                     currency: str) -> float:
+    """Extend the premium term only; base until/forever are left untouched."""
+    data = load()
+    rec = data.setdefault(str(user_id), {})
+    now = time.time()
+    base = max(float(rec.get("premium_until") or 0), now)
+    rec["premium_until"] = base + int(PLANS[PREMIUM_KEY]["days"]) * 86400
+    rec["premium_plan"] = key
+    rec["updated"] = now
+    _save(data)
+    _ledger(user_id, key, method, amount, currency)
+    events.paid(user_id, PLANS[PREMIUM_KEY]["label"], method, amount, currency)
+    log.info("premium: uid=%s via %s until=%s", user_id, method,
+             rec.get("premium_until"))
+    return float(rec["premium_until"])
 
 
 def activate(user_id: int, key: str, method: str, amount: float,
@@ -133,6 +185,8 @@ def activate(user_id: int, key: str, method: str, amount: float,
     pl = plan(key)
     if pl is None:
         raise ValueError(f"unknown plan {key!r}")
+    if key == PREMIUM_KEY:
+        return activate_premium(user_id, key, method, amount, currency)
     data = load()
     rec = data.setdefault(str(user_id), {})
     now = time.time()
@@ -191,6 +245,15 @@ def activate_once(user_id: int, key: str, method: str = "grant") -> bool:
         return False
     seeds.append(tag)
     now = time.time()
+    if key == PREMIUM_KEY:
+        rec["premium_until"] = max(float(rec.get("premium_until") or 0), now) \
+            + int(pl["days"]) * 86400
+        rec["premium_plan"] = key
+        rec["updated"] = now
+        _save(data)
+        _ledger(user_id, key, method, 0, "")
+        log.info("premium: uid=%s seeded", user_id)
+        return True
     if pl.get("forever") or int(pl.get("days") or 0) <= 0:
         rec["forever"] = True
         rec["until"] = float(rec.get("until") or 0)

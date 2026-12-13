@@ -33,11 +33,78 @@ BUTTONS: tuple[Row, ...] = (
 CATEGORY_BUTTONS: tuple[Row, ...] = (
     (("\U0001f4e6 \u0411\u0430\u0437\u043e\u0432\u044b\u0435", "cat:basic", "primary"),),
     (("\U0001f48e \u041f\u0440\u0435\u043c\u0438\u0443\u043c", "cat:premium", "primary"),),
+    (("\U0001f1e6\U0001f1fa \u0420\u0435\u0433\u0443\u043b\u044f\u0442\u043e\u0440\u044b", "cat:regs", "primary"),),
     (("\u2190 \u041d\u0430\u0437\u0430\u0434", "menu:home", None),),
 )
 
+# registry of methods that are sold separately from the base term
+PREMIUM_KINDS: frozenset[str] = frozenset({"web"})
+
+PREMIUM_OFFER = (
+    "<blockquote>\U0001f48e <b>\u041f\u0440\u0435\u043c\u0438\u0443\u043c</b></blockquote>\n\n"
+    "\u041f\u0440\u0435\u043c\u0438\u0443\u043c \u043e\u0442\u043a\u0440\u044b\u0432\u0430\u0435\u0442 \u0437\u0430\u043a\u0440\u044b\u0442\u044b\u0435 \u043c\u0435\u0442\u043e\u0434\u044b \u0438 \u0434\u043e\u0431\u0430\u0432\u043b\u044f\u0435\u0442\u0441\u044f "
+    "\u043a \u043e\u0431\u044b\u0447\u043d\u043e\u0439 \u043f\u043e\u0434\u043f\u0438\u0441\u043a\u0435 \u043e\u0442\u0434\u0435\u043b\u044c\u043d\u044b\u043c \u0441\u0440\u043e\u043a\u043e\u043c.\n\n"
+    "<b>\u0421\u0442\u043e\u0438\u043c\u043e\u0441\u0442\u044c:</b> 400 \u20bd / 30 \u0434\u043d\u0435\u0439\n\n"
+    "\u0411\u0435\u0437 \u043e\u0431\u044b\u0447\u043d\u043e\u0439 \u043f\u043e\u0434\u043f\u0438\u0441\u043a\u0438 \u043f\u0440\u0435\u043c\u0438\u0443\u043c \u043d\u0438\u0447\u0435\u0433\u043e \u043d\u0435 \u043e\u0442\u043a\u0440\u044b\u0432\u0430\u0435\u0442."
+)
+
+PREMIUM_LOCKED = (
+    "<blockquote>\U0001f48e <b>\u041f\u0440\u0435\u043c\u0438\u0443\u043c</b></blockquote>\n\n"
+    "\u041c\u0435\u0442\u043e\u0434\u044b \u044d\u0442\u043e\u0439 \u043a\u0430\u0442\u0435\u0433\u043e\u0440\u0438\u0438 \u0434\u043e\u0441\u0442\u0443\u043f\u043d\u044b \u0441 \u043f\u043e\u0434\u043f\u0438\u0441\u043a\u043e\u0439 <b>\u041f\u0440\u0435\u043c\u0438\u0443\u043c</b>.\n\n"
+    "\u041f\u0440\u0435\u043c\u0438\u0443\u043c \u043f\u0440\u043e\u0434\u043b\u0435\u0432\u0430\u0435\u0442 \u043e\u0431\u044b\u0447\u043d\u0443\u044e \u043f\u043e\u0434\u043f\u0438\u0441\u043a\u0443 \u0438\u043b\u0438 \u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442 \u0432\u043c\u0435\u0441\u0442\u0435 \u0441 \u043d\u0435\u0439."
+)
+
+PREMIUM_METHODS_CAPTION = (
+    "<blockquote>\U0001f48e <b>\u041f\u0440\u0435\u043c\u0438\u0443\u043c</b></blockquote>\n\n"
+    "\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u043c\u0435\u0442\u043e\u0434:"
+)
+
+PREMIUM_PLAN_CAPTION = (
+    "<blockquote>\U0001f48e <b>\u041f\u0440\u0435\u043c\u0438\u0443\u043c</b></blockquote>\n\n"
+    "<b>\u0421\u0440\u043e\u043a:</b> 30 \u0434\u043d\u0435\u0439\n\n\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u0441\u043f\u043e\u0441\u043e\u0431 \u043e\u043f\u043b\u0430\u0442\u044b:"
+)
+
+REGULATORS = (
+    "<blockquote>\U0001f1e6\U0001f1fa <b>\u0420\u0435\u0433\u0443\u043b\u044f\u0442\u043e\u0440\u044b</b></blockquote>\n\n"
+    "\u041e\u0431\u0440\u0430\u0449\u0435\u043d\u0438\u044f \u0432 \u043d\u0430\u0434\u0437\u043e\u0440\u043d\u044b\u0435 \u043e\u0440\u0433\u0430\u043d\u044b. "
+    "\u0414\u043e\u0441\u0442\u0443\u043f\u043d\u043e \u0441 \u043e\u0431\u044b\u0447\u043d\u043e\u0439 \u043f\u043e\u0434\u043f\u0438\u0441\u043a\u043e\u0439.\n\n"
+    "\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u0440\u0435\u0433\u0443\u043b\u044f\u0442\u043e\u0440\u0430:"
+)
+
+REG_BUTTONS: tuple[Row, ...] = (
+    (("\U0001f1e6\U0001f1fa AU Report", "rep:au", "primary"),),
+    (("\u2190 \u041d\u0430\u0437\u0430\u0434", "menu:start", None),),
+)
+
+AU_TYPES_CAPTION = (
+    "<blockquote>\U0001f1e6\U0001f1fa <b>AU Report</b></blockquote>\n\n"
+    "\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u0442\u0438\u043f \u043e\u0431\u0440\u0430\u0449\u0435\u043d\u0438\u044f \u0434\u043b\u044f eSafety:"
+)
+
+# keys match au_report.STREAMS; each maps onto one public reporting form
+AU_BUTTONS: tuple[Row, ...] = (
+    (("\U0001f9d2 \u0422\u0440\u0430\u0432\u043b\u044f \u0440\u0435\u0431\u0451\u043d\u043a\u0430", "au:esc", None),),
+    (("\U0001f464 \u0422\u0440\u0430\u0432\u043b\u044f \u0432\u0437\u0440\u043e\u0441\u043b\u043e\u0433\u043e", "au:aca", None),),
+    (("\U0001f512 \u0418\u043d\u0442\u0438\u043c\u043d\u044b\u0435 \u0438\u0437\u043e\u0431\u0440\u0430\u0436\u0435\u043d\u0438\u044f", "au:iba", None),),
+    (("\u26d4 \u041d\u0435\u0437\u0430\u043a\u043e\u043d\u043d\u044b\u0439 \u043a\u043e\u043d\u0442\u0435\u043d\u0442", "au:irc", None),),
+    (("\u2190 \u041d\u0430\u0437\u0430\u0434", "menu:start", None),),
+)
+
+AU_LABELS: dict[str, str] = {
+    "esc": "\u0422\u0440\u0430\u0432\u043b\u044f \u0440\u0435\u0431\u0451\u043d\u043a\u0430 (AU)",
+    "aca": "\u0422\u0440\u0430\u0432\u043b\u044f \u0432\u0437\u0440\u043e\u0441\u043b\u043e\u0433\u043e (AU)",
+    "iba": "\u0418\u043d\u0442\u0438\u043c\u043d\u044b\u0435 \u0438\u0437\u043e\u0431\u0440\u0430\u0436\u0435\u043d\u0438\u044f (AU)",
+    "irc": "\u041d\u0435\u0437\u0430\u043a\u043e\u043d\u043d\u044b\u0439 \u043a\u043e\u043d\u0442\u0435\u043d\u0442 (AU)",
+}
+
 PREMIUM_BUTTONS: tuple[Row, ...] = (
     (("\U0001f310 Web", "rep:web", "primary"),),
+    (("\U0001f48e \u041f\u0440\u043e\u0434\u043b\u0438\u0442\u044c \u041f\u0440\u0435\u043c\u0438\u0443\u043c", "prem:shop", None),),
+    (("\u2190 \u041d\u0430\u0437\u0430\u0434", "menu:start", None),),
+)
+
+PREMIUM_LOCKED_BUTTONS: tuple[Row, ...] = (
+    (("\U0001f48e \u041e\u0444\u043e\u0440\u043c\u0438\u0442\u044c \u041f\u0440\u0435\u043c\u0438\u0443\u043c", "prem:shop", "primary"),),
     (("\u2190 \u041d\u0430\u0437\u0430\u0434", "menu:start", None),),
 )
 
@@ -111,6 +178,7 @@ TARGET_LABELS: dict[str, str] = {
     "group": "Группа",
     "message": "Сообщение",
     "web": "Web",
+    "au": "AU Report",
 }
 
 STUBS: dict[str, str] = {}
@@ -128,6 +196,8 @@ PAY_ANSWERS: dict[str, str] = {
     "crypto_sent": "Ссылка на оплату отправлена.",
     "crypto_down": "Оплата криптовалютой временно недоступна.",
     "nft_sent": "Напишите @fecuker в личные сообщения.",
+    "need_base": "Сначала нужна обычная подписка.",
+    "need_premium": "Нужна подписка Премиум.",
 }
 
 
@@ -143,6 +213,59 @@ def categories_caption() -> str:
 
 def premium_empty_caption() -> str:
     return sanitize(PREMIUM_EMPTY, limit=1024)
+
+
+def premium_offer_caption(base_label: str, premium_label: str,
+                          price: str = "400 ₽") -> str:
+    body = (
+        "<blockquote>\U0001f48e <b>\u041f\u0440\u0435\u043c\u0438\u0443\u043c</b></blockquote>\n\n"
+        f"<b>\u041f\u043e\u0434\u043f\u0438\u0441\u043a\u0430:</b> {escape(base_label)}\n"
+        f"<b>\u041f\u0440\u0435\u043c\u0438\u0443\u043c:</b> {escape(premium_label)}\n\n"
+        f"<b>\u0421\u0442\u043e\u0438\u043c\u043e\u0441\u0442\u044c:</b> {price} / 30 \u0434\u043d\u0435\u0439\n\n"
+        "\u041f\u0440\u0435\u043c\u0438\u0443\u043c \u0434\u043e\u0431\u0430\u0432\u043b\u044f\u0435\u0442\u0441\u044f \u043a \u043e\u0431\u044b\u0447\u043d\u043e\u0439 \u043f\u043e\u0434\u043f\u0438\u0441\u043a\u0435 \u043e\u0442\u0434\u0435\u043b\u044c\u043d\u044b\u043c \u0441\u0440\u043e\u043a\u043e\u043c "
+        "\u0438 \u043e\u0442\u043a\u0440\u044b\u0432\u0430\u0435\u0442 \u0437\u0430\u043a\u0440\u044b\u0442\u044b\u0435 \u043c\u0435\u0442\u043e\u0434\u044b.\n\n"
+        "\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u0441\u043f\u043e\u0441\u043e\u0431 \u043e\u043f\u043b\u0430\u0442\u044b:"
+    )
+    return sanitize(body, limit=1024)
+
+
+def premium_locked_caption() -> str:
+    return sanitize(PREMIUM_LOCKED, limit=1024)
+
+
+def premium_methods_caption() -> str:
+    return sanitize(PREMIUM_METHODS_CAPTION, limit=1024)
+
+
+def premium_plan_caption() -> str:
+    return sanitize(PREMIUM_PLAN_CAPTION, limit=1024)
+
+
+def premium_method_buttons(card: bool, crypto: bool = False,
+                           paywall: bool = False) -> tuple[Row, ...]:
+    rows: list[Row] = [((f"\u2b50 Telegram Stars", "prem:pm:xtr", "primary"),)]
+    if card:
+        rows.append((("\U0001f4b3 \u041a\u0430\u0440\u0442\u0430 \u0420\u0424 / \u0421\u0411\u041f", "prem:pm:ct", "primary"),))
+    if crypto:
+        rows.append((("\U0001f48e \u041a\u0440\u0438\u043f\u0442\u043e\u0432\u0430\u043b\u044e\u0442\u0430", "prem:pm:crypto", "primary"),))
+    rows.append((("\U0001f5bc NFT", "prem:pm:nft", "primary"),))
+    rows.append((("\u2190 \u041d\u0430\u0437\u0430\u0434", "cat:premium" if not paywall else "menu:start", None),))
+    return tuple(rows)
+
+
+def premium_plan_buttons(method: str, price: str) -> tuple[Row, ...]:
+    return (
+        ((f"\u041f\u0440\u0435\u043c\u0438\u0443\u043c \u2014 30 \u0434\u043d\u0435\u0439 \u2014 {price}", f"prem:buy:{method}", None),),
+        (("\u2190 \u041a \u0441\u043f\u043e\u0441\u043e\u0431\u0430\u043c", "prem:shop", None),),
+    )
+
+
+def regulators_caption() -> str:
+    return sanitize(REGULATORS, limit=1024)
+
+
+def au_types_caption() -> str:
+    return sanitize(AU_TYPES_CAPTION, limit=1024)
 
 
 def sub_caption(label: str, paywall: bool = False, discount: str = "") -> str:
@@ -659,6 +782,7 @@ TARGET_PROMPTS: dict[str, str] = {
     "group": "Отправьте ссылку на группу:",
     "message": "Отправьте ссылку на сообщение:",
     "web": "Отправьте ссылку на цель для web-жалобы:",
+    "au": "Отправьте ссылку на материал или профиль для жалобы в eSafety:",
 }
 
 
