@@ -31,6 +31,7 @@ xrocket_pending.json
 notes.json
 promos.json
 metrics.json
+history.json
 *.json.bak
 *.corrupt-*
 *.tmp

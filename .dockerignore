@@ -34,4 +34,5 @@ channel.json
 allowlist.json
 monitors.json
 metrics.json
+history.json
 method_cooldown.json

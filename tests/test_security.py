@@ -53,6 +53,7 @@ with patch("dotenv.load_dotenv", return_value=False):
     import config
     import events
     import gate
+    import history
     import main
     import metrics
     import notes
@@ -85,7 +86,7 @@ class SecurityTests(unittest.IsolatedAsyncioTestCase):
         self.settings = replace(BASE_SETTINGS, root=self.root,
                                 sessions_dir=self.root / "sessions", logs_dir=self.root / "logs",
                                 xrocket_key="offline-key", cloudtips_layout="offline-layout")
-        modules = (billing, binding, captcha, cashier, events, main, metrics,
+        modules = (billing, binding, captcha, cashier, events, history, main, metrics,
                    notes, promos, referrals, subs, users, xrocket)
         for module in modules:
             self.start_patch(patch.object(module, "settings", self.settings))
@@ -98,6 +99,7 @@ class SecurityTests(unittest.IsolatedAsyncioTestCase):
             (users, "FILE", "users.json"), (users, "LEGACY", "refs.json"),
             (notes, "FILE", "notes.json"), (promos, "FILE", "promos.json"),
             (referrals, "REFS_FILE", "refs.json"), (metrics, "FILE", "metrics.json"),
+            (history, "FILE", "history.json"),
         ):
             self.start_patch(patch.object(module, attribute, self.root / filename))
         self.start_patch(patch.object(captcha, "_verified", None))
@@ -544,6 +546,19 @@ class SecurityTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(notes.add(2, "Saved template")[0])
         notes.FILE.write_text("broken", encoding="utf-8")
         self.assertEqual(notes.items(2)[0]["text"], "Saved template")
+
+    def test_history_roundtrip_and_stats(self):
+        entry = history.add(2, "https://t.me/example/42", "message", "spam",
+                            "my note", {"ok": 2, "failed": 1,
+                                         "total": 3, "elapsed": 1.2})
+        self.assertEqual(history.get(2, entry["id"])["target"],
+                         "https://t.me/example/42")
+        stats = history.stats(2)
+        self.assertEqual(stats["count"], 1)
+        self.assertAlmostEqual(stats["rate"], 200 / 3)
+        self.assertIn("Успешно", main.ui.sending_caption(1, 2, 3, 2, 1, 1.0))
+        history.clear(2)
+        self.assertEqual(history.items(2), [])
 
     def test_audience_and_captcha_recover(self):
         users.touch(2)

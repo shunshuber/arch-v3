@@ -13,7 +13,7 @@ import state_store
 STATE_FILES = (
     "allowlist.json", "channel.json", "ct_pending.json", "forever.json",
     "grants.json", "metrics.json", "method_cooldown.json", "monitors.json",
-    "notes.json", "payments.jsonl", "promos.json", "refs.json",
+    "history.json", "notes.json", "payments.jsonl", "promos.json", "refs.json",
     "stars_pending.json", "stars_used.json", "subs.json", "users.json",
     "verified.json", "xrocket_pending.json",
 )

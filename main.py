@@ -8,6 +8,7 @@ session pool that performs reports through the internal API.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import logging
 import signal
@@ -31,6 +32,7 @@ import cooldowns
 import events
 import grants
 import guard
+import history
 import xrocket
 import metrics
 import monitor as monitoring
@@ -1512,19 +1514,36 @@ async def _run_job(chat_id: int, target: str, kind: str, reason: str,
         except Exception:
             pass
 
-    state = {"done": 0, "total": total}
+    state = {
+        "done": 0,
+        "total": total,
+        "ok": 0,
+        "failed": 0,
+        "started": time.monotonic(),
+    }
 
     async def animate() -> None:
         frame = 0
         while not state.get("finished"):
-            await edit(ui.sending_caption(frame, state["done"], state["total"]))
+            await edit(ui.sending_caption(
+                frame, state["done"], state["total"], state["ok"],
+                state["failed"], time.monotonic() - state["started"],
+            ))
             frame += 1
             await asyncio.sleep(1.0)
 
-    async def on_step(done: int, count: int, _result: dict) -> None:
+    async def on_step(done: int, count: int, step_result: dict) -> None:
         state["done"] = done
         if count:
             state["total"] = count
+        if "failed" in step_result or "total" in step_result:
+            # report.run reports cumulative counters; web/AU report one attempt
+            state["ok"] = max(0, int(step_result.get("ok") or 0))
+            state["failed"] = max(0, int(step_result.get("failed") or 0))
+        elif step_result.get("ok"):
+            state["ok"] += 1
+        else:
+            state["failed"] += 1
 
     anim = asyncio.create_task(animate())
     try:
@@ -1540,6 +1559,8 @@ async def _run_job(chat_id: int, target: str, kind: str, reason: str,
     finally:
         state["finished"] = True
         anim.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await anim
 
     label = (ui.AU_LABELS.get(reason) if kind == "au"
              else report.REASON_LABELS.get(reason, "\u0414\u0440\u0443\u0433\u043e\u0435"))
@@ -1551,6 +1572,11 @@ async def _run_job(chat_id: int, target: str, kind: str, reason: str,
         await api.send_document(http, chat_id, path, caption="\U0001f4cb <b>\u041e\u0442\u0447\u0451\u0442</b>")
     except Exception:
         log.exception("log delivery failed for chat %s", chat_id)
+
+    try:
+        history.add(chat_id, target, kind, reason, note, result)
+    except Exception:
+        log.exception("history write failed for chat %s", chat_id)
 
     metrics.report(reason, result["ok"], result["failed"], result["total"])
     events.report_done(chat_id, target, result["ok"], result["failed"],
@@ -1764,8 +1790,11 @@ async def handle_callback(cb: dict) -> None:
             ("✅" if await member_of_log_channel(user_id) else "❌")
         )
         _, label = subs.status(user_id)
+        history_stats = history.stats(user_id)
         await edit(ui.profile_caption(user_id, label, channels,
-                                      promo_discount(user_id)),
+                                      promo_discount(user_id),
+                                      history_stats["count"],
+                                      history_stats["rate"]),
                    ui.PROFILE_BUTTONS)
         return
 
@@ -1850,10 +1879,34 @@ async def handle_callback(cb: dict) -> None:
         await show_subscription(chat_id, user_id, message_id)
         return
 
+    # history is available from the profile even before a subscription exists
+    if data == "menu:history":
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        entries = history.items(user_id)
+        await edit(ui.history_caption(entries), ui.history_buttons(entries))
+        return
+
+    if data == "hist:clear":
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        history.clear(user_id)
+        await edit(ui.history_caption([]), ui.history_buttons([]))
+        return
+
     # report actions require an active subscription
     if not subs.active(user_id):
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
         await show_paywall(chat_id, user_id, message_id)
+        return
+
+    if data.startswith("hist:repeat:"):
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        entry = history.get(user_id, data.rsplit(":", 1)[-1])
+        if entry is None:
+            entries = history.items(user_id)
+            await edit(ui.history_caption(entries), ui.history_buttons(entries))
+            return
+        await run_job(chat_id, entry["target"], entry["kind"],
+                      entry.get("reason", ""), entry.get("note", ""))
         return
 
     if data == "menu:start":

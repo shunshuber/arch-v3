@@ -1,6 +1,7 @@
 """Menu rendering. Every string leaves through lexicon.sanitize()."""
 from __future__ import annotations
 
+from datetime import datetime
 from html import escape
 
 from lexicon import sanitize
@@ -478,7 +479,8 @@ def card_closed() -> str:
 
 
 def profile_caption(user_id: int, label: str, channels: str = "",
-                    discount: str = "") -> str:
+                    discount: str = "", history_count: int = 0,
+                    success_rate: float = 0.0) -> str:
     body = (
         f"<blockquote>⛄️ <b>Профиль</b></blockquote>\n\n"
         f"<b>ID:</b> <code>{user_id}</code>\n"
@@ -488,12 +490,17 @@ def profile_caption(user_id: int, label: str, channels: str = "",
         body += f"\n<b>Скидка:</b> {escape(discount)}"
     if channels:
         body += f"\n<b>Каналы:</b> {channels}"
+    body += (
+        f"\n<b>Обращений:</b> {max(0, int(history_count))}\n"
+        f"<b>Успешность:</b> {max(0.0, float(success_rate)):.0f}%"
+    )
     return sanitize(body, limit=1024)
 
 
 PROFILE_BUTTONS: tuple[Row, ...] = (
     (("🎟 Промокод", "menu:promo", "primary"),),
     (("📝 Шаблоны", "menu:notes", None),),
+    (("🕘 История операций", "menu:history", None),),
     (("🤝 Рефералка", "menu:ref", None),),
     (("← Назад", "menu:home", None),),
 )
@@ -501,6 +508,43 @@ PROFILE_BUTTONS: tuple[Row, ...] = (
 REF_BUTTONS: tuple[Row, ...] = (
     (("← Назад", "menu:profile", None),),
 )
+
+
+def history_caption(entries: list[dict]) -> str:
+    if not entries:
+        return sanitize(
+            "<blockquote>⛄️ <b>История обращений</b></blockquote>\n\n"
+            "Здесь появятся результаты отправленных обращений.",
+            limit=1024,
+        )
+
+    lines = ["<blockquote>⛄️ <b>История обращений</b></blockquote>", ""]
+    for entry in entries[:8]:
+        try:
+            stamp = datetime.fromtimestamp(float(entry.get("ts", 0))).strftime("%d.%m %H:%M")
+        except (TypeError, ValueError, OSError):
+            stamp = "--.-- --:--"
+        target = escape(str(entry.get("target", ""))[:48])
+        kind = escape(str(entry.get("kind", "")))
+        ok = int(entry.get("ok", 0) or 0)
+        failed = int(entry.get("failed", 0) or 0)
+        lines.append(f"<b>{stamp}</b> · {kind} · <code>{target}</code>")
+        lines.append(f"Результат: <b>{ok}</b> успешно, {failed} без результата")
+        lines.append("")
+    return sanitize("\n".join(lines).rstrip(), limit=1024)
+
+
+def history_buttons(entries: list[dict]) -> tuple[Row, ...]:
+    rows: list[Row] = []
+    for entry in entries[:8]:
+        entry_id = str(entry.get("id", ""))
+        if not entry_id:
+            continue
+        target = str(entry.get("target", ""))[:30]
+        rows.append(((f"↻ Повторить · {target}", f"hist:repeat:{entry_id}", None),))
+    rows.append((("🗑 Очистить историю", "hist:clear", None),))
+    rows.append((("← В профиль", "menu:profile", None),))
+    return tuple(rows)
 
 
 def referral_caption(link: str, count: int, left: int) -> str:
@@ -831,15 +875,23 @@ def private_only_caption() -> str:
 _SPINNER: tuple[str, ...] = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
 
 
-def sending_caption(frame: int, done: int, total: int) -> str:
+def sending_caption(frame: int, done: int, total: int, ok: int = 0,
+                    failed: int = 0, elapsed: float = 0.0) -> str:
     spin = _SPINNER[frame % len(_SPINNER)]
     filled = 10 if total and done >= total else (
         0 if not total else round(10 * done / total)
     )
     bar = "▰" * filled + "▱" * (10 - filled)
+    percent = 100 if total and done >= total else (round(100 * done / total) if total else 0)
+    elapsed = max(0.0, float(elapsed))
+    eta = "—"
+    if done > 0 and total > done:
+        eta = f"{max(1, round(elapsed / done * (total - done)))} сек"
     return sanitize(
         f"⛄ <b>Отправка...</b> {spin}\n\n"
-        f"<code>{bar}</code> {done} / {total}",
+        f"<code>{bar}</code> <b>{percent}%</b> · {done} / {total}\n"
+        f"Успешно: <b>{max(0, int(ok))}</b> · Ошибки: <b>{max(0, int(failed))}</b>\n"
+        f"Осталось: <b>{eta}</b>",
         limit=1024,
     )
 

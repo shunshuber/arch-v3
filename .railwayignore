@@ -31,6 +31,7 @@ allowlist.json
 monitors.json
 metrics.json
 method_cooldown.json
+history.json
 
 # The migration bundle travels with the first upload only. The repo keeps
 # seed/ out of git; this file keeps it in the Railway build context.
