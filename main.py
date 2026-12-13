@@ -302,11 +302,24 @@ async def show_admin_monitors(chat_id: int, message_id: int | None = None) -> No
 
 
 async def show_gate(chat_id: int, message_id: int | None = None) -> None:
-    if access.enabled():
-        await paint(chat_id, message_id, ui.gate_caption(), ui.GATE_BUTTONS)
-    else:
-        # nothing to check against yet — no menu, no invite, just a hold
+    if not access.enabled() or not log_access.enabled():
         await paint(chat_id, message_id, ui.maintenance_caption(), ())
+        return
+    if http is None:
+        return
+    main_link = await access.issue(http, chat_id)
+    logs_link = await log_access.issue(http, chat_id)
+    if not main_link or not logs_link:
+        if main_link:
+            await access.revoke(http, main_link)
+        if logs_link:
+            await log_access.revoke(http, logs_link)
+        await paint(chat_id, message_id, ui.gate_unavailable(), ())
+        return
+    await access.revoke_later(http, main_link, gating.INVITE_TTL)
+    await log_access.revoke_later(http, logs_link, gating.INVITE_TTL)
+    await paint(chat_id, message_id, ui.gate_caption(),
+                ui.gate_buttons(main_link, logs_link))
 
 
 async def show_gate2(chat_id: int, message_id: int | None = None) -> None:

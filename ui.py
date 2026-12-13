@@ -158,10 +158,12 @@ GATE = (
     "• дополнительный канал"
 )
 
-GATE_BUTTONS: tuple[Row, ...] = (
-    (("📡 Получить обе ссылки", "gates:join", "primary"),),
-    (("✅ Проверить подписку на оба канала", "gates:check", None),),
-)
+def gate_buttons(main_link: str, logs_link: str) -> tuple[Row, ...]:
+    return (
+        (("Основной", main_link, "primary"),
+         ("Логи", logs_link, "primary")),
+        (("✅ Проверить подписку на оба канала", "gates:check", None),),
+    )
 
 GATE2 = (
     "<blockquote>⛄️ <b>Подписка на канал</b></blockquote>\n\n"
