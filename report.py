@@ -286,9 +286,8 @@ async def generate_note(pool: SessionPool, target: str, kind: str, reason_key: s
         if not message_text:
             log.warning("message content unavailable; refusing to generate from template")
             return ""
-    reason_label = REASON_LABELS.get(reason_key, reason_key)
-    context = message_text or f"Тип цели: {kind_for_target(kind, target)}."
-    return await complaint.generate(context, reason=reason_label)
+    context = message_text or f"Target type: {kind_for_target(kind, target)}."
+    return await complaint.generate(context, reason=reason_key)
 
 
 async def run(
@@ -323,7 +322,7 @@ async def run(
         if message_text:
             generated = await complaint.generate(
                 message_text,
-                reason=REASON_LABELS.get(reason_key, reason_key),
+                reason=reason_key,
             )
         else:
             log.warning("message content unavailable; no generated complaint")

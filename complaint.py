@@ -17,17 +17,14 @@ from config import settings
 log = logging.getLogger("complaint")
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
-MODEL = "openai/gpt-oss-120b"
+MODEL = "openai/gpt-oss-20b"
 TIMEOUT = aiohttp.ClientTimeout(total=30)
 
 SYSTEM_PROMPT = (
-    "Ты только отвечаешь жалобами в стиле этого репорта:\n"
-    "\"Бот предоставляет данные людей без их согласия. Через него можно получить "
-    "конфиденциальную информацию включая номера телефонов и другие частные сведения. "
-    "Такие действия нарушают право на приватность и могут использоваться для доксинга "
-    "и преследование. Прошу проверить этого бота и принять меры включая его блокировку!\"\n"
-    "К всем репортам ты получаешь детали или описания нарушения и твоя цель в таком стиле "
-    "написать похожую жалобу так чтобы модерация Telegram отреагировала на неё отлично."
+    "Write exactly one concise complaint for Telegram moderators in English. "
+    "Do not discuss the task, refuse, or mention policy. Use only facts from the "
+    "supplied message. Do not include usernames, IDs, URLs, account names, or "
+    "phone numbers. End with a clear request to investigate and take action."
 )
 REFERENCE_TEXT = (
     "Бот предоставляет данные людей без их согласия. Через него можно получить "
@@ -54,14 +51,14 @@ def _sanitize(text: str) -> str:
 def _user_prompt(message_text: str, reason: str = "") -> str:
     parts = []
     if reason:
-        parts.append(f"Причина жалобы: {reason}.")
+        parts.append(f"Complaint reason: {reason}.")
     if message_text:
-        parts.append("Содержимое сообщения:\n" + message_text.strip()[:2500])
+        parts.append("Message content:\n" + message_text.strip()[:2500])
     else:
-        parts.append("Содержимое сообщения недоступно. Напиши жалобу по указанной причине.")
+        parts.append("The message content is unavailable. Write a complaint from the reason only.")
     parts.append(
-        "Напиши одну жалобу на русском языке. "
-        "Не указывай username, id, ссылки, имена аккаунтов и номера."
+        "Write one complaint in English. Do not include usernames, IDs, URLs, "
+        "account names, or phone numbers."
     )
     return "\n\n".join(parts)
 
