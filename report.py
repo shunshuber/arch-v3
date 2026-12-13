@@ -320,10 +320,13 @@ async def run(
     generated = ""
     if not raw_note and kind == "message":
         message_text = await _fetch_message_text(pool, target)
-        generated = await complaint.generate(
-            message_text,
-            reason=REASON_LABELS.get(reason_key, reason_key),
-        )
+        if message_text:
+            generated = await complaint.generate(
+                message_text,
+                reason=REASON_LABELS.get(reason_key, reason_key),
+            )
+        else:
+            log.warning("message content unavailable; no generated complaint")
         if generated:
             log.info("message complaint generated (%s chars)", len(generated))
             result["complaint"] = generated

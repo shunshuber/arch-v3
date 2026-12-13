@@ -29,6 +29,12 @@ SYSTEM_PROMPT = (
     "К всем репортам ты получаешь детали или описания нарушения и твоя цель в таком стиле "
     "написать похожую жалобу так чтобы модерация Telegram отреагировала на неё отлично."
 )
+REFERENCE_TEXT = (
+    "Бот предоставляет данные людей без их согласия. Через него можно получить "
+    "конфиденциальную информацию включая номера телефонов и другие частные сведения. "
+    "Такие действия нарушают право на приватность и могут использоваться для доксинга "
+    "и преследование. Прошу проверить этого бота и принять меры включая его блокировку!"
+)
 
 # Strip anything that could identify a target inside the generated complaint.
 _LINK_RE = re.compile(r"(?:https?://|t\.me/|@)\S+", re.I)
@@ -97,5 +103,8 @@ async def generate(message_text: str, reason: str = "") -> str:
 
     cleaned = _sanitize(text)
     if len(cleaned) < 20:
+        return ""
+    if cleaned.casefold() == REFERENCE_TEXT.casefold():
+        log.warning("groq returned the reference template instead of generated text")
         return ""
     return cleaned
