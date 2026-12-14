@@ -40,7 +40,7 @@ CHECK_INTERVAL = 1
 CHECK_TIMEOUT = 0.8
 # Increment when a deployment must invalidate all watches created by an older
 # monitor implementation. New watches created after that deployment are kept.
-MONITOR_STATE_VERSION = "2026-12-14-reset-all-watches-v2"
+MONITOR_STATE_VERSION = "2026-12-14-reset-all-watches-v3"
 GONE_ERRORS = (
     UsernameNotOccupied,
     UsernameInvalid,
