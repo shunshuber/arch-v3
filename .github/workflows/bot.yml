@@ -68,14 +68,15 @@ jobs:
           EXTRA_SESSIONS_B64: ${{ secrets.EXTRA_SESSIONS_B64 }}
         run: |
           mkdir -p sessions
-          if [ -n "$SESSIONS_B64" ] && [ "$(ls -1 sessions/*.session 2>/dev/null | wc -l)" -eq 0 ]; then
+          if [ ! -f sessions/.seeded ] && [ -n "$SESSIONS_B64" ] && [ "$(ls -1 sessions/*.session 2>/dev/null | wc -l)" -eq 0 ]; then
             echo "$SESSIONS_B64" | base64 -d > /tmp/sessions.tar.gz
             tar -xzf /tmp/sessions.tar.gz -C sessions/
             rm -f /tmp/sessions.tar.gz
             echo "seeded: $(ls -1 sessions/*.session | wc -l)"
           else
-            echo "seed skipped (cache present or no seed secret)"
+            echo "seed skipped (cache already initialized or no seed secret)"
           fi
+          touch sessions/.seeded
           if [ -n "$EXTRA_SESSIONS_B64" ]; then
             echo "$EXTRA_SESSIONS_B64" | base64 -d > /tmp/extra.tar.gz
             mkdir -p /tmp/extra

@@ -139,6 +139,12 @@ class SecurityTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {"BOT_TOKEN": "test"}, clear=True):
             with self.assertRaises(SystemExit): config._load()
 
+    def test_only_explicit_session_auth_failures_are_pruned(self):
+        revoked = type("SessionRevoked", (Exception,), {})
+        timeout = TimeoutError("network timeout")
+        self.assertTrue(main.permanently_invalid_session(revoked()))
+        self.assertFalse(main.permanently_invalid_session(timeout))
+
     def test_config_rejects_bad_admin_and_log_id(self):
         for value in ("abc", "-1", "0", "1,bad"):
             with self.subTest(value=value), patch.dict(os.environ, {"BOT_TOKEN": "test", "ADMIN_IDS": value}, clear=True):

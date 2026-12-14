@@ -60,6 +60,61 @@ _lock: socket.socket | None = None
 
 pool = report.SessionPool(settings.sessions_dir, settings.api_id, settings.api_hash)
 
+PERMANENT_SESSION_ERRORS = {
+    "AuthKeyDuplicated",
+    "AuthKeyUnregistered",
+    "SessionRevoked",
+    "UserDeactivated",
+    "UserDeactivatedBan",
+}
+
+
+def permanently_invalid_session(exc: BaseException) -> bool:
+    """Only classify explicit Telegram auth/deactivation failures as dead.
+
+    Timeouts, proxy failures and generic RPC errors are transient and must
+    never destroy a usable session file.
+    """
+    names = {cls.__name__ for cls in type(exc).__mro__}
+    if names & PERMANENT_SESSION_ERRORS:
+        return True
+    text = str(exc).upper()
+    return any(marker in text for marker in (
+        "AUTH_KEY_UNREGISTERED", "AUTH_KEY_DUPLICATED",
+        "SESSION_REVOKED", "USER_DEACTIVATED", "USER_DEACTIVATED_BAN",
+    ))
+
+
+async def prune_invalid_sessions() -> list[str]:
+    """Remove only sessions Telegram explicitly says are unusable.
+
+    The marker prevents the Actions seed archive from restoring a deliberately
+    pruned pool on the next disposable runner.
+    """
+    settings.sessions_dir.mkdir(parents=True, exist_ok=True)
+    names = pool.names()
+    removed: list[str] = []
+    for name in names:
+        client = pool.client(name)
+        try:
+            async with client:
+                me = await client.get_me()
+                if me is None:
+                    log.warning("session %s returned no account; keeping it", name)
+        except Exception as exc:
+            if not permanently_invalid_session(exc):
+                log.warning("session %s probe failed; keeping it: %s", name, exc)
+                continue
+            path = settings.sessions_dir / f"{name}.session"
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                continue
+            removed.append(name)
+            log.error("removed permanently invalid session %s: %s", name, exc)
+    (settings.sessions_dir / ".seeded").touch(exist_ok=True)
+    return removed
+
 # one session file must never be opened by the report engine and the monitor
 # at the same time — SQLite inside the .session does not like two writers
 session_lock = asyncio.Lock()
@@ -2329,6 +2384,10 @@ async def main() -> None:
     settings.logs_dir.mkdir(exist_ok=True)
 
     acquire_instance_lock()
+    removed_sessions = await prune_invalid_sessions()
+    if removed_sessions:
+        log.warning("removed %d invalid session(s); pool now %d",
+                    len(removed_sessions), pool.count())
     http = ClientSession(timeout=ClientTimeout(total=POLL_TIMEOUT + 30))
 
     global BOT_USERNAME
