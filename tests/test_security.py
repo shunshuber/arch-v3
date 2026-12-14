@@ -697,6 +697,27 @@ class SecurityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entry["owner"], 777)
         self.assertEqual(entry["owner_username"], "target")
 
+    def test_monitor_resets_old_state_once(self):
+        monitors = self.root / "monitors.json"
+        monitors.write_text(json.dumps([{"target": "@stale", "chat_id": 2}]),
+                            encoding="utf-8")
+        version = self.root / "monitor_state_version.json"
+        version.write_text(json.dumps({"version": "old"}), encoding="utf-8")
+        watcher = monitor.TargetMonitor(
+            SimpleNamespace(names=lambda: []), monitors, AsyncMock(), asyncio.Lock(),
+        )
+        self.assertEqual(watcher.items, [])
+        self.assertEqual(
+            json.loads(version.read_text(encoding="utf-8"))["version"],
+            monitor.MONITOR_STATE_VERSION,
+        )
+        monitors.write_text(json.dumps([{"target": "@fresh", "chat_id": 2}]),
+                            encoding="utf-8")
+        watcher2 = monitor.TargetMonitor(
+            SimpleNamespace(names=lambda: []), monitors, AsyncMock(), asyncio.Lock(),
+        )
+        self.assertEqual(watcher2.items[0]["target"], "@fresh")
+
     def test_promo_retry_after_store_failure_credits_once(self):
         self.assertTrue(promos.create("ONEDAY", "days", 1))
         with patch.object(promos, "_save", side_effect=OSError("disk")):

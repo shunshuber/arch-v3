@@ -120,6 +120,7 @@ jobs:
           ls -1t logs/*.txt 2>/dev/null | tail -n +101 | xargs -r rm -f
           cp -r logs/. state/logs/ 2>/dev/null || true
           cp monitors.json state/ 2>/dev/null || true
+          cp monitor_state_version.json state/ 2>/dev/null || true
           cp channel.json state/ 2>/dev/null || true
           cp verified.json state/ 2>/dev/null || true
           cp refs.json state/ 2>/dev/null || true

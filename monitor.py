@@ -38,11 +38,9 @@ log = logging.getLogger("monitor")
 
 CHECK_INTERVAL = 1
 CHECK_TIMEOUT = 0.8
-# watches dropped by the old "deleted" check, which read a deleted author
-# account or a session ban as a deleted target. Re-registered once on boot.
-RESTORE: tuple[tuple[int, str, str], ...] = (
-    (8474162438, "https://t.me/sex_mbr_msk/133699795", "message"),
-)
+# Increment when a deployment must invalidate all watches created by an older
+# monitor implementation. New watches created after that deployment are kept.
+MONITOR_STATE_VERSION = "2026-12-14-reset-after-dead-target-fix"
 GONE_ERRORS = (
     UsernameNotOccupied,
     UsernameInvalid,
@@ -124,6 +122,26 @@ class TargetMonitor:
             validator=lambda value: all(isinstance(item, dict)
                                         for item in value),
         )
+        version_path = self.path.with_name("monitor_state_version.json")
+        version = state_store.read_json(
+            version_path,
+            dict,
+            expected=dict,
+            validator=lambda value: isinstance(value.get("version"), str),
+        )
+        if version.get("version") != MONITOR_STATE_VERSION:
+            # The old monitor already emitted false deletion notices. Do not
+            # carry those watches into the fixed implementation; registrations
+            # received after this boot are written with the new version.
+            if data:
+                log.warning("resetting %d stale monitor entries", len(data))
+            data = []
+            state_store.write_json(
+                version_path,
+                {"version": MONITOR_STATE_VERSION},
+                expected=dict,
+                validator=lambda value: isinstance(value.get("version"), str),
+            )
         items = list(data)
         # entries saved before the link feature have no "link" field. Recover
         # it from the stored target on startup, so an old watch still produces
@@ -452,26 +470,7 @@ class TargetMonitor:
             if changed:
                 self._save()
 
-    async def _restore(self) -> None:
-        known = {normalise(str(item.get("target") or "")) for item in self.items}
-        for chat_id, target, kind in RESTORE:
-            if normalise(target) in known:
-                continue
-            try:
-                entry = await self.watch(chat_id, target, kind)
-            except Exception:
-                log.exception("restore failed for %s", target)
-                continue
-            if entry is not None:
-                log.info("watch restored: %s", entry["label"])
-
     async def loop(self) -> None:
-        try:
-            await self._restore()
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.exception("monitor restore failed")
         while not self._stop.is_set():
             try:
                 await self._sweep()
