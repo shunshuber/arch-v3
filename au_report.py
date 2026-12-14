@@ -34,7 +34,7 @@ import logging
 import random
 import re
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from typing import Awaitable, Callable
 from urllib.parse import urlsplit
 

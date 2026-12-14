@@ -109,8 +109,12 @@ def collect_rewards(user_id: int, activate) -> int:
     if due <= 0:
         return 0
     days = due * REWARD_DAYS
-    for _ in range(days):
-        activate(user_id, 1, method="referral")
+    # One stable token per credited boundary makes retries and restoration of
+    # an older refs.json snapshot harmless.
+    for index in range(due):
+        boundary = credited + (index + 1) * REWARD_PER
+        activate(user_id, REWARD_DAYS, token=f"referral:{boundary}",
+                 method="referral")
     stat["count"] = count
     stat["credited"] = credited + due * REWARD_PER
     stat["updated"] = time.time()

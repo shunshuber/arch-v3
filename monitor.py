@@ -17,7 +17,6 @@ confirmed by a second account from the pool.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -32,7 +31,8 @@ from pyrogram.errors import (
     UsernameNotOccupied,
 )
 
-from report import SessionPool, kind_for_target, normalise
+from report import SessionPool, kind_for_target, message_reference, normalise
+import state_store
 
 log = logging.getLogger("monitor")
 
@@ -87,10 +87,7 @@ def message_of(entry: dict) -> tuple[str, int] | None:
             msg_id = 0
         if chat and msg_id > 0:
             return chat, msg_id
-    chat, _, tail = normalise(str(entry.get("target") or "")).partition("/")
-    if chat and tail.isdigit():
-        return chat, int(tail)
-    return None
+    return message_reference(str(entry.get("target") or ""))
 
 
 def gone_title(entry: dict) -> str:
@@ -120,14 +117,14 @@ class TargetMonitor:
         self._sweep_count = 0
 
     def _load(self) -> list[dict]:
-        if not self.path.exists():
-            return []
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            items = [item for item in data if isinstance(item, dict)]
-        except Exception:
-            log.warning("monitors file is unreadable, starting empty")
-            return []
+        data = state_store.read_json(
+            self.path,
+            list,
+            expected=list,
+            validator=lambda value: all(isinstance(item, dict)
+                                        for item in value),
+        )
+        items = list(data)
         # entries saved before the link feature have no "link" field. Recover
         # it from the stored target on startup, so an old watch still produces
         # a clickable nickname when the target disappears.
@@ -172,13 +169,13 @@ class TargetMonitor:
         return merged
 
     def _write(self, items: list[dict]) -> None:
-        try:
-            self.path.write_text(
-                json.dumps(items, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-        except Exception:
-            log.exception("monitors file write failed")
+        state_store.write_json(
+            self.path,
+            items,
+            expected=list,
+            validator=lambda value: all(isinstance(item, dict)
+                                        for item in value),
+        )
 
     def _save(self) -> None:
         self._write(self.items)
@@ -222,15 +219,16 @@ class TargetMonitor:
                 return None
 
             if kind == "message":
-                chat_ref, _, msg_id = normalise(target).partition("/")
-                if not msg_id.isdigit():
+                reference = message_reference(target)
+                if reference is None:
                     return None
-                message = await client.get_messages(chat_ref, int(msg_id))
+                chat_ref, msg_id = reference
+                message = await client.get_messages(chat_ref, msg_id)
                 owner, owner_kind = self._owner_of(message) if message else (None, None)
                 if owner is None:
                     return None
                 # the reported object is the post, not the account that wrote it
-                msg_ref = {"chat": chat_ref, "id": int(msg_id)}
+                msg_ref = {"chat": chat_ref, "id": msg_id}
             elif kind in ("channel", "group"):
                 owner, owner_kind = await client.get_chat(normalise(target)), "channel"
             else:
@@ -251,7 +249,9 @@ class TargetMonitor:
             title = getattr(getattr(message, "chat", None), "title", None)
             if title and title != label:
                 label = f"{label} · {title}"
-        ref = username or owner.id
+        # A username can disappear on rename or deletion.  Monitoring must use
+        # the stable numeric peer id and keep the username only as a label.
+        ref = owner.id
 
         key = normalise(target)
         for existing in self.items:
@@ -264,6 +264,10 @@ class TargetMonitor:
                     existing["link"] = link
                 if msg_ref and not existing.get("msg"):
                     existing["msg"] = msg_ref
+                if getattr(owner, "id", None) is not None:
+                    existing["owner"] = owner.id
+                if username:
+                    existing["owner_username"] = username
                 self._save()
                 log.info("monitoring %s: subscriber %s added", label, chat_id)
                 return existing
@@ -274,6 +278,7 @@ class TargetMonitor:
             "kind": owner_kind,
             "target": target,
             "owner": ref,
+            "owner_username": username or "",
             "label": label,
             "hits": 0,
         }
@@ -315,13 +320,29 @@ class TargetMonitor:
         return False
 
     async def _owner_gone(self, client: Client, entry: dict) -> bool:
+        fallback = str(entry.get("owner_username") or "").strip().lstrip("@")
         if entry.get("kind") == "channel":
             try:
-                await client.get_chat(entry["owner"])
+                entity = await client.get_chat(entry["owner"])
+                if not str(entry.get("owner") or "").lstrip("-").isdigit() \
+                        and getattr(entity, "id", None) is not None:
+                    entry["owner_username"] = str(entry["owner"]).lstrip("@")
+                    entry["owner"] = entity.id
+                    self._save()
                 return False
             except ACCESS_ERRORS:
-                # banned or not a member - a reason to stop checking, not a notice
-                return False
+                # Another session may not have the numeric peer cached yet.
+                # Resolve the remembered username; a missing username agrees
+                # with a deletion found by the session that owns the cache.
+                if not fallback:
+                    return False
+                try:
+                    await client.get_chat(fallback)
+                    return False
+                except (UsernameNotOccupied, UsernameInvalid):
+                    return True
+                except Exception:
+                    return False
             except (UsernameNotOccupied, UsernameInvalid):
                 # rename/unresolve is ambiguous; do not spam deletion notices
                 log.debug("chat check unresolved for %s", entry.get("label"))
@@ -332,7 +353,15 @@ class TargetMonitor:
         try:
             user = await client.get_users(entry["owner"])
         except ACCESS_ERRORS:
-            return False
+            if not fallback:
+                return False
+            try:
+                await client.get_users(fallback)
+                return False
+            except (UsernameNotOccupied, UsernameInvalid):
+                return True
+            except Exception:
+                return False
         except (UsernameNotOccupied, UsernameInvalid):
             # unresolved username is not proof of deletion
             log.debug("user check unresolved for %s", entry.get("label"))
@@ -340,6 +369,11 @@ class TargetMonitor:
         except Exception as exc:
             log.debug("user check skipped for %s: %s", entry.get("label"), exc)
             return False
+        if (not str(entry.get("owner") or "").lstrip("-").isdigit()
+                and getattr(user, "id", None) is not None):
+            entry["owner_username"] = str(entry["owner"]).lstrip("@")
+            entry["owner"] = user.id
+            self._save()
         return bool(getattr(user, "is_deleted", False))
 
     async def _gone(self, client: Client, entry: dict) -> bool:

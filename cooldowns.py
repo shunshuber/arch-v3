@@ -6,34 +6,31 @@ State lives in a json file so it survives a workflow restart.
 """
 from __future__ import annotations
 
-import json
-import logging
 import time
 from pathlib import Path
 
 from config import settings
-
-log = logging.getLogger("cooldowns")
+import state_store
 
 COOLDOWN_FILE: Path = settings.root / "method_cooldown.json"
 CD_SECONDS = 500
 
 
 def _load() -> dict:
-    try:
-        data = json.loads(COOLDOWN_FILE.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except FileNotFoundError:
-        return {}
-    except Exception as exc:
-        log.warning("cooldown store unreadable: %s", exc)
-        return {}
+    return state_store.read_json(
+        COOLDOWN_FILE,
+        validator=lambda data: all(isinstance(value, dict)
+                                   for value in data.values()),
+    )
 
 
 def _save(data: dict) -> None:
-    tmp = COOLDOWN_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(COOLDOWN_FILE)
+    state_store.write_json(
+        COOLDOWN_FILE,
+        data,
+        validator=lambda value: all(isinstance(item, dict)
+                                    for item in value.values()),
+    )
 
 
 def left(user_id: int, method: str) -> int:

@@ -51,11 +51,14 @@ with patch("dotenv.load_dotenv", return_value=False):
     import captcha
     import cashier
     import config
+    import cooldowns
     import events
     import gate
+    import guard
     import history
     import main
     import metrics
+    import monitor
     import notes
     import promos
     import report
@@ -87,7 +90,8 @@ class SecurityTests(unittest.IsolatedAsyncioTestCase):
         self.settings = replace(BASE_SETTINGS, root=self.root,
                                 sessions_dir=self.root / "sessions", logs_dir=self.root / "logs",
                                 xrocket_key="offline-key", cloudtips_layout="offline-layout")
-        modules = (billing, binding, captcha, cashier, events, history, main, metrics,
+        modules = (billing, binding, captcha, cashier, cooldowns, events, guard,
+                   history, main, metrics,
                    target_analysis,
                    notes, promos, referrals, subs, users, xrocket)
         for module in modules:
@@ -102,6 +106,8 @@ class SecurityTests(unittest.IsolatedAsyncioTestCase):
             (notes, "FILE", "notes.json"), (promos, "FILE", "promos.json"),
             (referrals, "REFS_FILE", "refs.json"), (metrics, "FILE", "metrics.json"),
             (history, "FILE", "history.json"),
+            (guard, "FILE", "allowlist.json"),
+            (cooldowns, "COOLDOWN_FILE", "method_cooldown.json"),
         ):
             self.start_patch(patch.object(module, attribute, self.root / filename))
         self.start_patch(patch.object(captcha, "_verified", None))
@@ -114,6 +120,7 @@ class SecurityTests(unittest.IsolatedAsyncioTestCase):
         self.start_patch(patch.object(main, "api", self.api))
         self.start_patch(patch.object(main, "http", object()))
         self.start_patch(patch.object(main, "AWAIT_ADMIN", {}))
+        self.start_patch(patch.object(main, "ACTIVE_JOBS", {}))
 
     def start_patch(self, manager):
         value = manager.start()
@@ -612,6 +619,103 @@ class SecurityTests(unittest.IsolatedAsyncioTestCase):
         captcha._verified = None
         self.assertEqual(users.all_ids(), [2])
         self.assertTrue(captcha.is_verified(2))
+
+    async def test_report_jobs_run_outside_update_dispatch(self):
+        release = asyncio.Event()
+
+        async def slow_job(*args, **kwargs):
+            await release.wait()
+
+        with patch.object(main, "run_job", side_effect=slow_job):
+            self.assertTrue(await main.start_job(2, "@target", "user", "spam"))
+            self.assertIn(2, main.ACTIVE_JOBS)
+            self.assertFalse(await main.start_job(2, "@target", "user", "spam"))
+            release.set()
+            await main.ACTIVE_JOBS[2]
+        self.assertNotIn(2, main.ACTIVE_JOBS)
+
+    async def test_web_attempt_budget_is_respected(self):
+        pool = [f"http://192.0.2.{index}:8080" for index in range(1, 6)]
+        with patch.object(web_report.proxies, "get_pool", AsyncMock(return_value=pool)), \
+                patch.object(web_report, "_send_one", AsyncMock(return_value=(True, "ok"))):
+            result = await web_report.run("@target", "spam", attempts=2)
+        self.assertEqual(result["total"], 2)
+
+    def test_private_message_monitor_coordinates(self):
+        target = "https://t.me/c/987654/123"
+        self.assertEqual(report.message_reference(target), ("-100987654", 123))
+        self.assertEqual(monitor.message_of({"target": target}),
+                         ("-100987654", 123))
+
+    async def test_monitor_stores_stable_owner_id(self):
+        client = SimpleNamespace(get_users=AsyncMock(return_value=SimpleNamespace(
+            id=777, username="target", first_name="Target",
+        )))
+
+        class Session:
+            async def __aenter__(self):
+                return client
+
+            async def __aexit__(self, *args):
+                return False
+
+        watcher = monitor.TargetMonitor(
+            SimpleNamespace(names=lambda: ["one"]),
+            self.root / "monitors.json", AsyncMock(), asyncio.Lock(),
+        )
+        with patch.object(watcher, "_session", return_value=Session()):
+            entry = await watcher.watch(2, "@target", "user")
+        self.assertEqual(entry["owner"], 777)
+        self.assertEqual(entry["owner_username"], "target")
+
+    def test_promo_retry_after_store_failure_credits_once(self):
+        self.assertTrue(promos.create("ONEDAY", "days", 1))
+        with patch.object(promos, "_save", side_effect=OSError("disk")):
+            with self.assertRaises(OSError):
+                promos.activate(2, "ONEDAY")
+        first = subs.load()["2"]["until"]
+        self.assertEqual(promos.activate(2, "ONEDAY")["status"], "days")
+        self.assertEqual(subs.load()["2"]["until"], first)
+
+    def test_referral_retry_after_store_failure_credits_once(self):
+        for invited in range(100, 110):
+            self.assertTrue(referrals.bind(invited, 2))
+        activate = lambda uid, days, token, method="referral": \
+            subs.extend_once(uid, days, token, method=method)
+        with patch.object(referrals, "_save", side_effect=OSError("disk")):
+            with self.assertRaises(OSError):
+                referrals.collect_rewards(2, activate)
+        first = subs.load()["2"]["until"]
+        self.assertEqual(referrals.collect_rewards(2, activate), 1)
+        self.assertEqual(subs.load()["2"]["until"], first)
+
+    def test_corrupt_allowlist_fails_closed(self):
+        guard.FILE.write_text("{broken", encoding="utf-8")
+        with self.assertRaises(state_store.StateError):
+            guard.protected("devarchrobot")
+
+    async def test_unavailable_preview_cannot_be_confirmed(self):
+        main.QUEUED.pop(2, None)
+        preview = {"target": "@missing", "kind": "user", "status": "missing",
+                   "title": "missing", "owner": "—"}
+        send_menu = AsyncMock()
+        with patch.object(report, "preview_target", AsyncMock(return_value=preview)), \
+                patch.object(main.api, "send_menu", send_menu, create=True), \
+                patch.object(guard, "protected", return_value=False):
+            await main.queue_target_preview(2, 2, "user", "@missing")
+        self.assertNotIn(2, main.QUEUED)
+        self.assertEqual(send_menu.await_args.args[-1],
+                         main.ui.PREVIEW_RETRY_BUTTONS)
+
+    async def test_empty_session_pool_does_not_consume_cooldown(self):
+        with patch.object(main.pool, "count", return_value=0), \
+                patch.object(guard, "protected", return_value=False):
+            await main._run_job(2, "@target", "user", "spam")
+        self.assertEqual(cooldowns.left(2, "user"), 0)
+
+    async def test_new_binding_is_protected_immediately(self):
+        await main.bind_channel(-100123456, "primary")
+        self.assertTrue(guard.protected("-100123456"))
 
 
 if __name__ == "__main__":

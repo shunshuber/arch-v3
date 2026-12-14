@@ -93,6 +93,9 @@ PENDING_REF: dict[int, int] = {}
 GATE_TASKS: dict[int, asyncio.Task] = {}
 # the second, mandatory channel has its own invites and watchers
 GATE2_TASKS: dict[int, asyncio.Task] = {}
+# Long report jobs must not run inside the getUpdates dispatcher.  One active
+# job per user also closes the gap before the persistent cooldown is stamped.
+ACTIVE_JOBS: dict[int, asyncio.Task] = {}
 
 INSTANCE_PORT = 50613
 POLL_TIMEOUT = 30
@@ -1345,7 +1348,8 @@ async def handle_message(msg: dict) -> None:
                                   ui.note_buttons(notes.items(user_id)))
             return
         kind, target, reason = entry
-        await run_job(chat_id, target, kind, reason, sanitize(text, limit=4000))
+        await start_job(chat_id, target, kind, reason,
+                        sanitize(text, limit=4000))
         return
 
     kind = WAITING.pop(chat_id, None)
@@ -1372,6 +1376,9 @@ async def bind_channel(chat_id: int, title: str) -> None:
     """Bind once, retire the static link, tell the operator."""
     if http is None:
         return
+    # Protect a freshly bound channel immediately, not only after the next
+    # process restart when guard.seed() runs.
+    guard.add(str(chat_id))
     binding.bind(chat_id, title)
     log.info("channel bound: %s (%s)", title, chat_id)
     events.channel_bound(chat_id, title)
@@ -1393,7 +1400,11 @@ async def apply_referral(new_user_id: int) -> None:
         return
     if not referrals.bind(new_user_id, ref):
         return
-    days = referrals.collect_rewards(ref, lambda uid, d, method="referral": subs.extend(uid, d, method=method))
+    days = referrals.collect_rewards(
+        ref,
+        lambda uid, d, token, method="referral":
+            subs.extend_once(uid, d, token, method=method),
+    )
     if days:
         log.info("referral reward applied: ref=%s new=%s days=%s", ref, new_user_id, days)
         if http is not None:
@@ -1536,9 +1547,16 @@ async def queue_target_preview(chat_id: int, user_id: int, kind: str,
         pass
 
     preview["kind_label"] = ui.TARGET_LABELS.get(resolved_kind, resolved_kind)
-    QUEUED[chat_id] = (resolved_kind, target)
+    external = resolved_kind in ("web", "au")
+    valid = bool(target) and (external or preview.get("status") == "ok")
+    if valid:
+        QUEUED[chat_id] = (resolved_kind, target)
+        buttons = ui.PREVIEW_BUTTONS
+    else:
+        QUEUED.pop(chat_id, None)
+        buttons = ui.PREVIEW_RETRY_BUTTONS
     await api.send_menu(http, chat_id, settings.banner,
-                        ui.target_preview_caption(preview), ui.PREVIEW_BUTTONS)
+                        ui.target_preview_caption(preview), buttons)
 
 
 async def run_job(chat_id: int, target: str, kind: str, reason: str,
@@ -1554,6 +1572,30 @@ async def run_job(chat_id: int, target: str, kind: str, reason: str,
                            text="⚠️ Ошибка при выполнении. Попробуйте позже.", parse_mode="HTML")
         except Exception:
             pass
+
+
+async def start_job(chat_id: int, target: str, kind: str, reason: str,
+                    note: str = "") -> bool:
+    """Launch a report without blocking Bot API update dispatch."""
+    current = ACTIVE_JOBS.get(chat_id)
+    if current is not None and not current.done():
+        if http is not None:
+            await api.call(http, "sendMessage", chat_id=chat_id,
+                           text="⏳ У вас уже выполняется операция.",
+                           parse_mode="HTML")
+        return False
+
+    async def worker() -> None:
+        try:
+            await run_job(chat_id, target, kind, reason, note)
+        finally:
+            if ACTIVE_JOBS.get(chat_id) is asyncio.current_task():
+                ACTIVE_JOBS.pop(chat_id, None)
+
+    ACTIVE_JOBS[chat_id] = asyncio.create_task(
+        worker(), name=f"report-{chat_id}"
+    )
+    return True
 
 
 async def _run_job(chat_id: int, target: str, kind: str, reason: str,
@@ -1573,14 +1615,14 @@ async def _run_job(chat_id: int, target: str, kind: str, reason: str,
                     ui.PREMIUM_LOCKED_BUTTONS)
         return
 
-    if chat_id not in settings.admins:
+    use_cooldown = chat_id not in settings.admins
+    if use_cooldown:
         wait = cooldowns.left(chat_id, kind)
         if wait > 0:
             await api.call(http, "sendMessage", chat_id=chat_id,
                            text=ui.cooldown_caption(kind, wait),
                            parse_mode="HTML")
             return
-        cooldowns.hit(chat_id, kind)
 
     is_web = kind in ("web", "au")
     total = (au_report.DEFAULT_ATTEMPTS if kind == "au"
@@ -1617,6 +1659,7 @@ async def _run_job(chat_id: int, target: str, kind: str, reason: str,
         "failed": 0,
         "started": time.monotonic(),
     }
+    cooldown_started = False
 
     async def animate() -> None:
         frame = 0
@@ -1629,6 +1672,10 @@ async def _run_job(chat_id: int, target: str, kind: str, reason: str,
             await asyncio.sleep(1.0)
 
     async def on_step(done: int, count: int, step_result: dict) -> None:
+        nonlocal cooldown_started
+        if use_cooldown and not cooldown_started:
+            cooldowns.hit(chat_id, kind)
+            cooldown_started = True
         state["done"] = done
         if count:
             state["total"] = count
@@ -1954,7 +2001,11 @@ async def handle_callback(cb: dict) -> None:
     if data == "menu:ref":
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
         try:
-            days = referrals.collect_rewards(user_id, lambda uid, d, method="referral": subs.extend(uid, d, method=method))
+            days = referrals.collect_rewards(
+                user_id,
+                lambda uid, d, token, method="referral":
+                    subs.extend_once(uid, d, token, method=method),
+            )
             if days and http is not None:
                 try:
                     await api.call(http, "sendMessage", chat_id=user_id,
@@ -2005,8 +2056,8 @@ async def handle_callback(cb: dict) -> None:
             entries = history.items(user_id)
             await edit(ui.history_caption(entries), ui.history_buttons(entries))
             return
-        await run_job(chat_id, entry["target"], entry["kind"],
-                      entry.get("reason", ""), entry.get("note", ""))
+        await start_job(chat_id, entry["target"], entry["kind"],
+                        entry.get("reason", ""), entry.get("note", ""))
         return
 
     if data == "preview:confirm":
@@ -2053,11 +2104,6 @@ async def handle_callback(cb: dict) -> None:
         await show_premium(chat_id, user_id, message_id)
         return
 
-    if data == "cat:regs":
-        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
-        await show_premium(chat_id, user_id, message_id)
-        return
-
     if data == "menu:targets":
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
         QUEUED.pop(chat_id, None)
@@ -2081,9 +2127,9 @@ async def handle_callback(cb: dict) -> None:
             await edit(ui.target_caption(), ui.TARGET_BUTTONS)
             return
         kind, target, reason = entry
-        await run_job(chat_id, target, kind, reason,
-                      sanitize(notes.render(items[index]["text"], target),
-                               limit=4000))
+        await start_job(chat_id, target, kind, reason,
+                        sanitize(notes.render(items[index]["text"], target),
+                                 limit=4000))
         return
 
     if data == "note:gen":
@@ -2136,7 +2182,7 @@ async def handle_callback(cb: dict) -> None:
             await edit(ui.target_caption(), ui.TARGET_BUTTONS)
             return
         kind, target, reason = entry
-        await run_job(chat_id, target, kind, reason, generated)
+        await start_job(chat_id, target, kind, reason, generated)
         return
 
     if data == "note:back":
@@ -2159,7 +2205,7 @@ async def handle_callback(cb: dict) -> None:
         if entry is None:
             return
         kind, target, reason = entry
-        await run_job(chat_id, target, kind, reason)
+        await start_job(chat_id, target, kind, reason)
         return
 
     if data.startswith("rep:"):
@@ -2338,6 +2384,9 @@ async def main() -> None:
             task.cancel()
         for task in GATE2_TASKS.values():
             task.cancel()
+        active_jobs = list(ACTIVE_JOBS.values())
+        for task in active_jobs:
+            task.cancel()
         poller.cancel()
         billing_task.cancel()
         crypto_task.cancel()
@@ -2346,6 +2395,8 @@ async def main() -> None:
         watcher.stop()
         watch_task.cancel()
         watcher._save()
+        if active_jobs:
+            await asyncio.gather(*active_jobs, return_exceptions=True)
         await http.close()
 
 

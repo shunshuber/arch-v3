@@ -224,7 +224,9 @@ def activate(user_id: int, raw: str) -> dict:
             # extend() would clear the forever flag: a stray day code must not
             # turn a lifetime account into a dated one
             return {"status": "forever"}
-        subs.extend(user_id, days, method="promo")
+        # The entitlement and the promo usage live in different JSON files.
+        # Keep the award idempotent if this store fails after subs commits.
+        subs.extend_once(user_id, days, f"promo:{code}", method="promo")
         result = {"status": "days", "days": days, "code": code}
 
     per_user[code] = now

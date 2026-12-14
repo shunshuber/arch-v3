@@ -66,18 +66,6 @@ PREMIUM_PLAN_CAPTION = (
     "<b>\u0421\u0440\u043e\u043a:</b> 30 \u0434\u043d\u0435\u0439\n\n\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u0441\u043f\u043e\u0441\u043e\u0431 \u043e\u043f\u043b\u0430\u0442\u044b:"
 )
 
-REGULATORS = (
-    "<blockquote>\U0001f1e6\U0001f1fa <b>\u0420\u0435\u0433\u0443\u043b\u044f\u0442\u043e\u0440\u044b</b></blockquote>\n\n"
-    "\u041e\u0431\u0440\u0430\u0449\u0435\u043d\u0438\u044f \u0432 \u043d\u0430\u0434\u0437\u043e\u0440\u043d\u044b\u0435 \u043e\u0440\u0433\u0430\u043d\u044b. "
-    "\u0414\u043e\u0441\u0442\u0443\u043f\u043d\u043e \u0441 \u043e\u0431\u044b\u0447\u043d\u043e\u0439 \u043f\u043e\u0434\u043f\u0438\u0441\u043a\u043e\u0439.\n\n"
-    "\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u0440\u0435\u0433\u0443\u043b\u044f\u0442\u043e\u0440\u0430:"
-)
-
-REG_BUTTONS: tuple[Row, ...] = (
-    (("\U0001f1e6\U0001f1fa AU Report", "rep:au", "primary"),),
-    (("\u2190 \u041d\u0430\u0437\u0430\u0434", "menu:start", None),),
-)
-
 AU_TYPES_CAPTION = (
     "<blockquote>\U0001f1e6\U0001f1fa <b>AU Report</b></blockquote>\n\n"
     "\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u0442\u0438\u043f \u043e\u0431\u0440\u0430\u0449\u0435\u043d\u0438\u044f \u0434\u043b\u044f eSafety:"
@@ -128,6 +116,11 @@ TARGET_BUTTONS: tuple[Row, ...] = (
 PREVIEW_BUTTONS: tuple[Row, ...] = (
     (("Подтвердить цель", "preview:confirm", "primary"),),
     (("Изменить ссылку", "preview:change", None),),
+    (("← К выбору типа", "menu:targets", None),),
+)
+
+PREVIEW_RETRY_BUTTONS: tuple[Row, ...] = (
+    (("Изменить ссылку", "preview:change", "primary"),),
     (("← К выбору типа", "menu:targets", None),),
 )
 
@@ -312,7 +305,7 @@ def premium_plan_caption() -> str:
 
 def premium_method_buttons(card: bool, crypto: bool = False,
                            paywall: bool = False) -> tuple[Row, ...]:
-    rows: list[Row] = [((f"\u2b50 Telegram Stars", "prem:pm:xtr", "primary"),)]
+    rows: list[Row] = [(("\u2b50 Telegram Stars", "prem:pm:xtr", "primary"),)]
     if card:
         rows.append((("\U0001f4b3 \u041a\u0430\u0440\u0442\u0430 \u0420\u0424 / \u0421\u0411\u041f", "prem:pm:ct", "primary"),))
     if crypto:
@@ -327,10 +320,6 @@ def premium_plan_buttons(method: str, price: str) -> tuple[Row, ...]:
         ((f"\u041f\u0440\u0435\u043c\u0438\u0443\u043c \u2014 30 \u0434\u043d\u0435\u0439 \u2014 {price}", f"prem:buy:{method}", None),),
         (("\u2190 \u041a \u0441\u043f\u043e\u0441\u043e\u0431\u0430\u043c", "prem:shop", None),),
     )
-
-
-def regulators_caption() -> str:
-    return sanitize(REGULATORS, limit=1024)
 
 
 def au_types_caption() -> str:

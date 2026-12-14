@@ -10,8 +10,6 @@ import logging
 import random
 import re
 import time
-from typing import Iterable
-
 import aiohttp
 
 log = logging.getLogger("proxies")

@@ -95,6 +95,10 @@ def _valid(data: dict) -> bool:
         receipts = rec.get("_payments", {})
         if not isinstance(receipts, dict) or not state_store.records(receipts):
             return False
+        awards = rec.get("_awards", [])
+        if not isinstance(awards, list) or not all(
+                isinstance(item, str) and item for item in awards):
+            return False
     return True
 
 
@@ -274,6 +278,40 @@ def extend(user_id: int, days: int, method: str = "grant") -> float:
 
 
 @state_store.transactional(lambda: SUBS_FILE)
+def extend_once(user_id: int, days: int, token: str,
+                method: str = "grant") -> tuple[float, bool]:
+    """Apply one external award exactly once.
+
+    Promo and referral state live in separate files.  Their store may fail
+    after the entitlement was committed, so the subscription record carries
+    the durable idempotency token used by a retry.
+    """
+    marker = str(token or "").strip()[:160]
+    if not marker:
+        raise ValueError("award token is required")
+    data = load()
+    rec = data.setdefault(str(user_id), {})
+    awards = rec.get("_awards")
+    if not isinstance(awards, list):
+        awards = []
+        rec["_awards"] = awards
+    if marker in awards:
+        return float(rec.get("until") or 0), False
+
+    now = time.time()
+    if days <= 0:
+        rec["forever"] = True
+        rec["until"] = float(rec.get("until") or 0)
+    else:
+        rec["until"] = max(float(rec.get("until") or 0), now) + days * 86400
+    rec["updated"] = now
+    awards.append(marker)
+    _save(data)
+    _ledger(user_id, f"g{days}" if days > 0 else "forever", method, 0, "")
+    return float(rec.get("until") or 0), True
+
+
+@state_store.transactional(lambda: SUBS_FILE)
 def activate_once(user_id: int, key: str, method: str = "grant") -> bool:
     """Apply a plan from the checked-in grant list exactly once per user.
 
@@ -324,7 +362,10 @@ def revoke(user_id: int) -> None:
     if old is not None:
         # Revoking access must not erase the history that prevents paid replay
         # or reapplication of startup seeds.
-        data[str(user_id)] = {k: v for k, v in old.items() if k in ("_payments", "seeds")}
+        data[str(user_id)] = {
+            k: v for k, v in old.items()
+            if k in ("_payments", "_awards", "seeds")
+        }
         data[str(user_id)]["revoked_at"] = time.time()
         _save(data)
         log.info("subscription revoked for %s", user_id)

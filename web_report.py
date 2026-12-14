@@ -102,7 +102,7 @@ def _rand_phone() -> str:
 def _message(target: str, reason: str, note: str) -> str:
     reason_text = REASON_TEXT.get(reason, REASON_TEXT["other"])
     parts = [
-        f"Hello Telegram Support Team,",
+        "Hello Telegram Support Team,",
         "",
         f"I would like to report a Telegram account/channel/group for {reason_text}.",
         f"Target: {target}",
@@ -174,7 +174,8 @@ async def run(
         proxy_pool = []
     live = [p for p in proxy_pool if p]
 
-    # send through every working proxy once
+    # Use at most the requested number of working proxies.  The caller's
+    # attempt budget must not silently expand to the full live pool.
     if not live:
         return {
             "ok": 0,
@@ -184,7 +185,7 @@ async def run(
             "elapsed": round(time.time() - started, 1),
             "proxies": 0,
         }
-    attempts = len(live)
+    attempts = max(1, min(int(attempts or 1), MAX_ATTEMPTS, len(live)))
 
     results: list[dict] = []
     sem = asyncio.Semaphore(CONCURRENCY)

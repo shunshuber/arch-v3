@@ -12,12 +12,11 @@ can both live in the same list.
 """
 from __future__ import annotations
 
-import json
 import logging
-import os
 import re
 
 from config import settings
+import state_store
 
 log = logging.getLogger("guard")
 
@@ -47,13 +46,11 @@ def normalize(target: str) -> str:
 
 
 def load() -> list[str]:
-    try:
-        data = json.loads(FILE.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return []
-    except Exception as exc:
-        log.warning("allowlist unreadable: %s", exc)
-        return []
+    data = state_store.read_json(
+        FILE,
+        lambda: {"targets": []},
+        validator=lambda value: isinstance(value.get("targets", []), list),
+    )
     items = data.get("targets") if isinstance(data, dict) else data
     cleaned: list[str] = []
     for item in items or []:
@@ -64,12 +61,11 @@ def load() -> list[str]:
 
 
 def _save(items: list[str]) -> None:
-    tmp = FILE.with_name(FILE.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8", newline="") as fh:
-        json.dump({"targets": items}, fh, ensure_ascii=False, indent=1)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, FILE)
+    state_store.write_json(
+        FILE,
+        {"targets": items},
+        validator=lambda value: isinstance(value.get("targets", []), list),
+    )
 
 
 def add(target: str) -> bool:
