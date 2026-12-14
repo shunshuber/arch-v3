@@ -219,6 +219,21 @@ class SecurityTests(unittest.IsolatedAsyncioTestCase):
         await main.admin_input(1, 1, "2")
         self.assertFalse(subs.active(2))
 
+    def test_case_log_search_requires_an_exact_case_tag(self):
+        self.settings.logs_dir.mkdir(parents=True, exist_ok=True)
+        report = self.settings.logs_dir / "report_20261214_120000.txt"
+        report.write_text(
+            "ARCH V3 — отчёт об обработке\nCase ID: ARCH-A1B2C3D4\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(main.normalize_case_tag("arch-a1b2c3d4"), "ARCH-A1B2C3D4")
+        self.assertIsNone(main.normalize_case_tag("ARCH-A1B2C3D"))
+        self.assertIsNone(main.normalize_case_tag("ARCH-A1B2C3D4/../secret"))
+        found = main.search_case_log("arch-a1b2c3d4")
+        self.assertIsNotNone(found)
+        self.assertEqual(found[0].name, report.name)
+        self.assertIn("Case ID: ARCH-A1B2C3D4", found[1])
+
     async def test_group_admin_callback_cannot_open_form(self):
         await main.handle_callback({"id": "cb", "from": {"id": 1}, "data": "admin:grant",
                                     "message": {"message_id": 1, "chat": {"id": -123}}})

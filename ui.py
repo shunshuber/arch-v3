@@ -824,6 +824,7 @@ ADMIN_BUTTONS: tuple[Row, ...] = (
         ("👁 Наблюдатели", "admin:monitors", None),
         ("🌐 Прокси", "admin:proxies", None),
     ),
+    (("🔎 Поиск лога", "admin:log", None),),
     (
         ("🎟 Промокоды", "admin:promos", None),
         ("📢 Рассылка", "admin:broadcast", None),
@@ -855,6 +856,7 @@ def admin_prompt_caption(action: str) -> str:
         "grant": "Пришлите id пользователя, которому открыть доступ.",
         "revoke": "Пришлите id пользователя, у которого забрать доступ.",
         "broadcast": "Пришлите текст рассылки.",
+        "log": "Пришлите тег лога в формате <code>ARCH-1A2B3C4D</code>.",
     }
     return sanitize(
         "<blockquote>⛄️ <b>Панель управления</b></blockquote>\n\n"
@@ -868,6 +870,35 @@ def admin_done_caption(text_value: str) -> str:
         f"<blockquote>⛄️ <b>Готово</b></blockquote>\n\n{escape(text_value)}",
         limit=1024,
     )
+
+
+def admin_log_invalid_caption() -> str:
+    return sanitize(
+        "<blockquote>🔎 <b>Поиск лога</b></blockquote>\n\n"
+        "Нужен точный тег в формате <code>ARCH-1A2B3C4D</code>.",
+        limit=1024,
+    )
+
+
+def admin_log_missing_caption(case_id: str) -> str:
+    return sanitize(
+        "<blockquote>🔎 <b>Поиск лога</b></blockquote>\n\n"
+        f"Лог с тегом <code>{escape(case_id)}</code> не найден.",
+        limit=1024,
+    )
+
+
+def admin_log_found_caption(case_id: str, filename: str, content: str) -> str:
+    preview = (content or "").strip()
+    if len(preview) > 2500:
+        preview = preview[:2500].rstrip() + "\n…"
+    body = (
+        "<blockquote>🔎 <b>Лог найден</b></blockquote>\n\n"
+        f"<b>Тег:</b> <code>{escape(case_id)}</code>\n"
+        f"<b>Файл:</b> <code>{escape(filename)}</code>\n\n"
+        f"<pre>{escape(preview)}</pre>"
+    )
+    return sanitize(body, limit=3500)
 
 
 def access_revoked() -> str:

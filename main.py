@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import io
 import logging
+import re
 import signal
 import socket
 import tarfile
@@ -142,6 +143,10 @@ AWAIT_TEMPLATE: set[int] = set()
 AWAIT_PROMO_NEW: dict[int, str] = {}
 # chat_id -> admin action awaiting an id or a broadcast text
 AWAIT_ADMIN: dict[int, tuple[int, str]] = {}
+
+CASE_TAG_RE = re.compile(r"^ARCH-[0-9A-F]{8}$", re.IGNORECASE)
+MAX_LOG_SCAN = 200
+MAX_LOG_BYTES = 256 * 1024
 # new_user_id -> referrer_id from /start payload
 PENDING_REF: dict[int, int] = {}
 # user_id -> task watching a freshly issued invite
@@ -353,6 +358,45 @@ def promo_rows() -> list[dict]:
     for row in rows:
         row["until_date"] = promos.fmt_until(row["until"]) if row["until"] else ""
     return rows
+
+
+def normalize_case_tag(value: str) -> str | None:
+    """Return a canonical case tag, rejecting anything that is not an id."""
+    candidate = (value or "").strip().upper()
+    return candidate if CASE_TAG_RE.fullmatch(candidate) else None
+
+
+def search_case_log(case_tag: str) -> tuple[Path, str] | None:
+    """Find one report log by its exact public case tag.
+
+    The admin search only scans report files in the configured log directory;
+    user input is never treated as a path or a regular expression.
+    """
+    tag = normalize_case_tag(case_tag)
+    if not tag:
+        return None
+    try:
+        candidates = sorted(
+            (path for path in settings.logs_dir.glob("report_*.txt")
+             if path.is_file()),
+            key=lambda path: path.stat().st_mtime,
+            reverse=True,
+        )[:MAX_LOG_SCAN]
+    except (OSError, ValueError):
+        log.exception("case log scan failed")
+        return None
+
+    marker = re.compile(rf"(?im)^Case ID:\s*{re.escape(tag)}\s*$")
+    for path in candidates:
+        try:
+            if path.stat().st_size > MAX_LOG_BYTES:
+                continue
+            content = path.read_text(encoding="utf-8", errors="replace")
+        except (OSError, UnicodeError):
+            continue
+        if marker.search(content):
+            return path, content
+    return None
 
 
 async def show_admin(chat_id: int, message_id: int | None = None) -> None:
@@ -1010,6 +1054,21 @@ async def watch_both_channels(
 # admin console
 # --------------------------------------------------------------------------
 
+async def admin_log_search(chat_id: int, value: str) -> None:
+    tag = normalize_case_tag(value)
+    if not tag:
+        caption = ui.admin_log_invalid_caption()
+    else:
+        match = search_case_log(tag)
+        if match:
+            path, content = match
+            caption = ui.admin_log_found_caption(tag, path.name, content)
+        else:
+            caption = ui.admin_log_missing_caption(tag)
+    await api.call(http, "sendMessage", chat_id=chat_id,
+                   text=caption, parse_mode="HTML")
+
+
 async def admin_input(chat_id: int, user_id: int, text: str) -> None:
     if http is None or user_id not in settings.admins or chat_id != user_id:
         return
@@ -1039,6 +1098,10 @@ async def admin_input(chat_id: int, user_id: int, text: str) -> None:
                            f"Отправлено: {sent}. Не доставлено: {failed}."),
                        parse_mode="HTML")
         events.broadcast(chat_id, sent, failed)
+        return
+
+    if action == "log":
+        await admin_log_search(chat_id, text)
         return
 
     value = (text or "").strip()
@@ -1214,7 +1277,8 @@ async def handle_message(msg: dict) -> None:
                        text=ui.private_only_caption(), parse_mode="HTML")
         return
     admin_commands = ("/admin", "/grant", "/revoke", "/paid", "/promo",
-                      "/allow", "/unallow", "/allowlist", "/dump", "/backup")
+                      "/allow", "/unallow", "/allowlist", "/dump", "/backup",
+                      "/log", "/logsearch")
     if (user_id in settings.admins and chat_id != user_id
             and (msg.get("document") or text.startswith(admin_commands))):
         await api.call(http, "sendMessage", chat_id=chat_id,
@@ -1265,6 +1329,21 @@ async def handle_message(msg: dict) -> None:
             return
         await backup_state(chat_id)
         return
+
+    if user_id in settings.admins:
+        command, _, argument = text.partition(" ")
+        if command.lower() in ("/log", "/logsearch"):
+            if chat_id != user_id:
+                return
+            AWAIT_ADMIN.pop(chat_id, None)
+            if argument.strip():
+                await admin_log_search(chat_id, argument)
+            else:
+                AWAIT_ADMIN[chat_id] = (user_id, "log")
+                await api.call(http, "sendMessage", chat_id=chat_id,
+                               text=ui.admin_prompt_caption("log"),
+                               parse_mode="HTML")
+            return
 
     if user_id in settings.admins and text.startswith("/admin"):
         await show_admin(chat_id)
@@ -1929,7 +2008,7 @@ async def handle_callback(cb: dict) -> None:
             await edit(ui.promo_new_caption(kind), ui.PROMO_NEW_BUTTONS)
         elif data == "admin:monitors":
             await show_admin_monitors(chat_id, message_id)
-        elif data in ("admin:grant", "admin:revoke", "admin:broadcast"):
+        elif data in ("admin:grant", "admin:revoke", "admin:broadcast", "admin:log"):
             action = data.split(":", 1)[1]
             AWAIT_ADMIN[chat_id] = (user_id, action)
             await api.call(http, "sendMessage", chat_id=chat_id,
