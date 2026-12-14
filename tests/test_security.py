@@ -713,6 +713,9 @@ class SecurityTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertFalse(result)
 
+    def test_monitor_requires_three_confirmation_sessions(self):
+        self.assertEqual(monitor.CONFIRM_SESSIONS, 3)
+
     def test_monitor_resets_old_state_once(self):
         monitors = self.root / "monitors.json"
         monitors.write_text(json.dumps([{"target": "@stale", "chat_id": 2}]),

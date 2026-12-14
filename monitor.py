@@ -38,6 +38,7 @@ log = logging.getLogger("monitor")
 
 CHECK_INTERVAL = 1
 CHECK_TIMEOUT = 0.8
+CONFIRM_SESSIONS = 3
 # Increment when a deployment must invalidate all watches created by an older
 # monitor implementation. New watches created after that deployment are kept.
 MONITOR_STATE_VERSION = "2026-12-14-reset-all-watches-v3"
@@ -458,16 +459,33 @@ class TargetMonitor:
                     elif entry.get("hits"):
                         entry["hits"] = 0
                         changed = True
-            # before anything goes out, a second account has to agree
-            if suspects and len(names) > 1:
+            # A restricted/dead session can consistently return a false
+            # deletion. Require three distinct session files to agree before
+            # any notice; with fewer sessions, fail closed and keep watching.
+            if suspects and len(names) >= CONFIRM_SESSIONS:
+                confirmed: list[dict] = []
                 async with self._session(offset=1) as second:
                     if second is not None:
                         for entry in suspects:
-                            if not await self._safe_gone(second, entry):
+                            if await self._safe_gone(second, entry):
+                                confirmed.append(entry)
+                            else:
                                 entry["hits"] = 0
                                 changed = True
+                suspects = confirmed
+                confirmed = []
+                if suspects:
+                    async with self._session(offset=2) as third:
+                        if third is not None:
+                            for entry in suspects:
+                                if await self._safe_gone(third, entry):
+                                    confirmed.append(entry)
+                                else:
+                                    entry["hits"] = 0
+                                    changed = True
+                suspects = confirmed
             elif suspects:
-                # no second session available: do not send deletion notices
+                # no three-session quorum available: do not send notices
                 for entry in suspects:
                     entry["hits"] = 0
                     changed = True
