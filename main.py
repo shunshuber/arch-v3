@@ -109,14 +109,14 @@ def notice_link(entry: dict) -> str:
 
 
 async def notify_gone(entry: dict) -> None:
-    """Deleted targets go to the log channel, the operator and subscribers."""
+    """Send monitor deletions to their dedicated log and interested users."""
     if http is None:
         return
     owner = entry.get("chat_id")
     subscribers = list(entry.get("subscribers") or ([owner] if owner else []))
     # one log-channel notice, one operator notice, one per subscriber — a set
     # keeps an admin who also requested the watch from getting a duplicate
-    targets = ({settings.log_channel_id} | set(settings.admins)
+    targets = ({settings.monitor_log_channel_id} | set(settings.admins)
                | set(subscribers)) - {0, None}
     title = monitoring.gone_title(entry)
     for target in targets:

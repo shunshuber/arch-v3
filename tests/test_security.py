@@ -145,11 +145,40 @@ class SecurityTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(SystemExit): config._load()
         with patch.dict(os.environ, {"BOT_TOKEN": "test", "ADMIN_IDS": "1", "LOG_CHAT_ID": "bad"}, clear=True):
             with self.assertRaises(SystemExit): config._load()
+        with patch.dict(os.environ, {"BOT_TOKEN": "test", "ADMIN_IDS": "1",
+                                          "MONITOR_LOG_CHAT_ID": "bad"}, clear=True):
+            with self.assertRaises(SystemExit):
+                config._load()
 
     def test_unconfigured_destinations_are_disabled(self):
         with patch.dict(os.environ, {"BOT_TOKEN": "test", "ADMIN_IDS": "1"}, clear=True):
             result = config._load()
-        self.assertEqual((result.log_channel_id, result.feed_chat, result.channel_link, result.cloudtips_layout), (0, "", "", ""))
+        self.assertEqual(
+            (result.log_channel_id, result.monitor_log_channel_id,
+             result.feed_chat, result.channel_link, result.cloudtips_layout),
+            (0, 0, "", "", ""),
+        )
+
+    async def test_dead_target_uses_dedicated_monitor_log(self):
+        monitor_log = -1004458766049
+        other_log = -1009999999999
+        self.start_patch(patch.object(
+            main, "settings",
+            replace(self.settings, monitor_log_channel_id=monitor_log,
+                    log_channel_id=other_log),
+        ))
+        await main.notify_gone({
+            "chat_id": 2,
+            "subscribers": [2],
+            "kind": "user",
+            "target": "@dead_target",
+            "owner": 777,
+            "label": "@dead_target",
+        })
+        destinations = [kwargs["chat_id"] for method, kwargs in self.api.calls
+                        if method == "sendMessage"]
+        self.assertIn(monitor_log, destinations)
+        self.assertNotIn(other_log, destinations)
 
     async def test_unconfigured_feed_sends_nothing(self):
         self.start_patch(patch.object(events, "_api", self.api))

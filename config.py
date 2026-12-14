@@ -27,6 +27,7 @@ class Settings:
     root: Path
     channel_link: str
     log_channel_id: int
+    monitor_log_channel_id: int
     run_deadline: int
     cloudtips_layout: str
     cashier_token: str
@@ -62,6 +63,15 @@ def _load() -> Settings:
     if log_channel > 0:
         raise SystemExit("LOG_CHAT_ID must be a negative channel/group id or empty")
 
+    try:
+        monitor_log_channel = int(os.getenv("MONITOR_LOG_CHAT_ID", "0") or "0")
+    except ValueError:
+        raise SystemExit("MONITOR_LOG_CHAT_ID must be a numeric chat id or empty")
+    if monitor_log_channel > 0:
+        raise SystemExit(
+            "MONITOR_LOG_CHAT_ID must be a negative channel/group id or empty"
+        )
+
     # A persistent volume (Railway) keeps sessions, billing and access state in
     # one place. On Actions DATA_DIR is unset and everything stays in the repo
     # directory as before.
@@ -79,6 +89,7 @@ def _load() -> Settings:
         root=data_dir,
         channel_link=os.getenv("CHANNEL_LINK", "").strip(),
         log_channel_id=log_channel,
+        monitor_log_channel_id=monitor_log_channel,
         run_deadline=deadline,
         cloudtips_layout=os.getenv("CLOUDTIPS_LAYOUT", "").strip(),
         cashier_token=os.getenv("CASHIER_TOKEN", "").strip(),

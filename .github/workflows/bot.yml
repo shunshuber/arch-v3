@@ -99,6 +99,8 @@ jobs:
           # longer carries built-in defaults, and an empty value disables the
           # feature instead of quietly pointing at someone else's channel
           LOG_CHAT_ID: "-1004458766049"
+          # Only confirmed dead-target notices from monitor.py are sent here.
+          MONITOR_LOG_CHAT_ID: "-1004458766049"
           LOG_FEED: "8661362112"
           CLOUDTIPS_LAYOUT: "a5139821"
           CHANNEL_LINK: "https://t.me/+XKoOdo2v3igyNTli"
