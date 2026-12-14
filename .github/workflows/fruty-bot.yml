@@ -1,0 +1,122 @@
+name: fruty-redesign
+
+# Separate free runner for the redesigned bot. The main arch workflow and its
+# state use different secrets, cache keys and concurrency groups.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/5 * * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fruty-redesign
+  cancel-in-progress: false
+
+jobs:
+  bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: restore fruty state
+        uses: actions/cache/restore@v4
+        with:
+          path: state.enc
+          key: fruty-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            fruty-state-
+
+      - name: unpack fruty state
+        env:
+          STATE_KEY: ${{ secrets.FRUTY_STATE_KEY }}
+        run: |
+          if [ -z "$STATE_KEY" ]; then
+            echo "FRUTY_STATE_KEY is missing — refusing to continue"; exit 1
+          fi
+          if [ -f state.enc ]; then
+            if openssl enc -d -aes-256-cbc -pbkdf2 -in state.enc -out state.tar.gz -pass env:STATE_KEY; then
+              tar -xzf state.tar.gz -C .
+            else
+              echo "cached fruty state unreadable — starting fresh"
+              rm -f state.tar.gz
+            fi
+          fi
+
+      - name: seed fruty sessions
+        env:
+          SESSIONS_B64: ${{ secrets.FRUTY_SESSIONS_B64 }}
+          EXTRA_SESSIONS_B64: ${{ secrets.FRUTY_EXTRA_SESSIONS_B64 }}
+        run: |
+          mkdir -p sessions
+          if [ -n "$SESSIONS_B64" ] && [ "$(ls -1 sessions/*.session 2>/dev/null | wc -l)" -eq 0 ]; then
+            echo "$SESSIONS_B64" | base64 -d > /tmp/fruty-sessions.tar.gz
+            tar -xzf /tmp/fruty-sessions.tar.gz -C sessions/
+            rm -f /tmp/fruty-sessions.tar.gz
+          fi
+          if [ -n "$EXTRA_SESSIONS_B64" ]; then
+            echo "$EXTRA_SESSIONS_B64" | base64 -d > /tmp/fruty-extra.tar.gz
+            mkdir -p /tmp/fruty-extra
+            tar -xzf /tmp/fruty-extra.tar.gz -C /tmp/fruty-extra/
+            cp -n /tmp/fruty-extra/*.session sessions/ 2>/dev/null || true
+            cp -n /tmp/fruty-extra/*.json sessions/ 2>/dev/null || true
+            rm -rf /tmp/fruty-extra /tmp/fruty-extra.tar.gz
+          fi
+
+      - name: run redesigned bot
+        env:
+          BOT_TOKEN: ${{ secrets.FRUTY_BOT_TOKEN }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          ADMIN_IDS: "8661362112"
+          CASHIER_TOKEN: ${{ secrets.FRUTY_CASHIER_TOKEN }}
+          CLOUDTIPS_LAYOUT: ${{ secrets.FRUTY_CLOUDTIPS_LAYOUT }}
+          XROCKET_API_KEY: ${{ secrets.FRUTY_XROCKET_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.FRUTY_GROQ_API_KEY }}
+          LOG_CHAT_ID: ${{ secrets.FRUTY_LOG_CHAT_ID }}
+          MONITOR_LOG_CHAT_ID: ${{ secrets.FRUTY_MONITOR_LOG_CHAT_ID }}
+          LOG_FEED: ${{ secrets.FRUTY_LOG_FEED }}
+          CHANNEL_LINK: ${{ secrets.FRUTY_CHANNEL_LINK }}
+          RUN_DEADLINE: "20700"
+        run: python main.py
+
+      - name: pack fruty state
+        if: always()
+        env:
+          STATE_KEY: ${{ secrets.FRUTY_STATE_KEY }}
+        run: |
+          if [ -z "$STATE_KEY" ]; then
+            echo "FRUTY_STATE_KEY is missing — nothing to save"; exit 0
+          fi
+          mkdir -p state/logs
+          cp -r sessions state/sessions 2>/dev/null || true
+          cp -r logs/. state/logs/ 2>/dev/null || true
+          for file in monitors.json monitor_state_version.json channel.json verified.json \
+                      refs.json subs.json payments.jsonl ct_pending.json \
+                      xrocket_pending.json stars_pending.json stars_used.json \
+                      allowlist.json users.json method_cooldown.json notes.json \
+                      promos.json metrics.json history.json; do
+            cp "$file" state/ 2>/dev/null || true
+          done
+          tar -czf state.tar.gz -C state .
+          openssl enc -aes-256-cbc -pbkdf2 -salt -in state.tar.gz -out state.enc -pass env:STATE_KEY
+          rm -f state.tar.gz
+
+      - name: save fruty state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: state.enc
+          key: fruty-state-${{ github.run_id }}-${{ github.run_attempt }}
