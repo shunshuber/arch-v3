@@ -697,6 +697,22 @@ class SecurityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entry["owner"], 777)
         self.assertEqual(entry["owner_username"], "target")
 
+    async def test_monitor_does_not_confirm_deleted_from_stale_numeric_peer(self):
+        user = SimpleNamespace(id=777, username="aW0ndiZWshSrDXbot",
+                               is_deleted=True)
+        live = SimpleNamespace(id=777, username="aW0ndiZWshSrDXbot",
+                               is_deleted=False)
+        client = SimpleNamespace(get_users=AsyncMock(side_effect=[user, live]))
+        watcher = monitor.TargetMonitor(
+            SimpleNamespace(names=lambda: ["one"]),
+            self.root / "monitors.json", AsyncMock(), asyncio.Lock(),
+        )
+        result = await watcher._owner_gone(client, {
+            "kind": "user", "owner": 777,
+            "owner_username": "aW0ndiZWshSrDXbot", "label": "@aW0ndiZWshSrDXbot",
+        })
+        self.assertFalse(result)
+
     def test_monitor_resets_old_state_once(self):
         monitors = self.root / "monitors.json"
         monitors.write_text(json.dumps([{"target": "@stale", "chat_id": 2}]),

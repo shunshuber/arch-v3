@@ -399,7 +399,25 @@ class TargetMonitor:
             entry["owner_username"] = str(entry["owner"]).lstrip("@")
             entry["owner"] = user.id
             self._save()
-        return bool(getattr(user, "is_deleted", False))
+        if not getattr(user, "is_deleted", False):
+            return False
+        # A stale numeric peer can be marked deleted in one session while the
+        # account is still resolvable by its username. Never emit a deletion
+        # notice until both stable identity lookups agree.
+        if not fallback:
+            return True
+        try:
+            by_username = await client.get_users(fallback)
+        except (UsernameNotOccupied, UsernameInvalid, *ACCESS_ERRORS):
+            return False
+        except Exception as exc:
+            log.debug("deleted-user confirmation skipped for %s: %s",
+                      entry.get("label"), exc)
+            return False
+        if getattr(by_username, "id", None) != getattr(user, "id", None):
+            # The username was reused or resolved to a different peer.
+            return False
+        return bool(getattr(by_username, "is_deleted", False))
 
     async def _gone(self, client: Client, entry: dict) -> bool:
         found = self._message_of(entry)
