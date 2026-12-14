@@ -707,6 +707,7 @@ class SecurityTests(unittest.IsolatedAsyncioTestCase):
             SimpleNamespace(names=lambda: []), monitors, AsyncMock(), asyncio.Lock(),
         )
         self.assertEqual(watcher.items, [])
+        self.assertEqual(json.loads(monitors.read_text(encoding="utf-8")), [])
         self.assertEqual(
             json.loads(version.read_text(encoding="utf-8"))["version"],
             monitor.MONITOR_STATE_VERSION,

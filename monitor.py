@@ -137,6 +137,13 @@ class TargetMonitor:
                 log.warning("resetting %d stale monitor entries", len(data))
             data = []
             state_store.write_json(
+                self.path,
+                data,
+                expected=list,
+                validator=lambda value: all(isinstance(item, dict)
+                                            for item in value),
+            )
+            state_store.write_json(
                 version_path,
                 {"version": MONITOR_STATE_VERSION},
                 expected=dict,
