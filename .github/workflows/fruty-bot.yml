@@ -78,8 +78,6 @@ jobs:
       - name: run redesigned bot
         env:
           BOT_TOKEN: ${{ secrets.FRUTY_BOT_TOKEN }}
-          TG_API_ID: ${{ secrets.TG_API_ID }}
-          TG_API_HASH: ${{ secrets.TG_API_HASH }}
           ADMIN_IDS: "8661362112"
           CASHIER_TOKEN: ${{ secrets.FRUTY_CASHIER_TOKEN }}
           CLOUDTIPS_LAYOUT: ${{ secrets.FRUTY_CLOUDTIPS_LAYOUT }}
