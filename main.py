@@ -174,6 +174,7 @@ async def notify_gone(entry: dict) -> None:
     targets = ({settings.monitor_log_channel_id} | set(settings.admins)
                | set(subscribers)) - {0, None}
     title = monitoring.gone_title(entry)
+    delivered = 0
     for target in targets:
         initiator = None if target in subscribers else (owner or None)
         try:
@@ -181,8 +182,11 @@ async def notify_gone(entry: dict) -> None:
                            text=ui.monitor_gone(entry["label"], initiator,
                                                 notice_link(entry), title),
                            parse_mode="HTML")
+            delivered += 1
         except Exception:
             log.exception("deletion notice failed for %s", entry["label"])
+    if not delivered:
+        raise RuntimeError(f"deletion notice was not delivered for {entry['label']}")
     events.watch_gone(entry["label"], notice_link(entry))
 
 
@@ -191,6 +195,7 @@ watcher = monitoring.TargetMonitor(
     settings.root / "monitors.json",
     notify_gone,
     session_lock,
+    settings.monitor_canary,
 )
 
 

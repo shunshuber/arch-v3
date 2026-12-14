@@ -28,6 +28,7 @@ class Settings:
     channel_link: str
     log_channel_id: int
     monitor_log_channel_id: int
+    monitor_canary: str
     run_deadline: int
     cloudtips_layout: str
     cashier_token: str
@@ -90,6 +91,7 @@ def _load() -> Settings:
         channel_link=os.getenv("CHANNEL_LINK", "").strip(),
         log_channel_id=log_channel,
         monitor_log_channel_id=monitor_log_channel,
+        monitor_canary=os.getenv("MONITOR_CANARY", "").strip(),
         run_deadline=deadline,
         cloudtips_layout=os.getenv("CLOUDTIPS_LAYOUT", "").strip(),
         cashier_token=os.getenv("CASHIER_TOKEN", "").strip(),

@@ -87,6 +87,15 @@ jobs:
             echo "after extra merge: $(ls -1 sessions/*.session 2>/dev/null | wc -l)"
           fi
 
+      - name: monitor canary
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          ADMIN_IDS: "8661362112"
+          MONITOR_CANARY: "@fecuker"
+        run: python monitor_canary.py "$MONITOR_CANARY"
+
       - name: run bot
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
@@ -102,6 +111,9 @@ jobs:
           LOG_CHAT_ID: "-1004458766049"
           # Only confirmed dead-target notices from monitor.py are sent here.
           MONITOR_LOG_CHAT_ID: "-1004458766049"
+          # A known live account. If sessions cannot resolve it, the monitor
+          # fails closed and sends no deletion verdicts for that run.
+          MONITOR_CANARY: "@fecuker"
           LOG_FEED: "8661362112"
           CLOUDTIPS_LAYOUT: "a5139821"
           CHANNEL_LINK: "https://t.me/+XKoOdo2v3igyNTli"

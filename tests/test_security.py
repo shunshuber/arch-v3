@@ -698,29 +698,128 @@ class SecurityTests(unittest.IsolatedAsyncioTestCase):
             SimpleNamespace(names=lambda: ["one"]),
             self.root / "monitors.json", AsyncMock(), asyncio.Lock(),
         )
-        with patch.object(watcher, "_session", return_value=Session()):
+        with patch.object(watcher, "_named_session", return_value=Session()):
             entry = await watcher.watch(2, "@target", "user")
         self.assertEqual(entry["owner"], 777)
         self.assertEqual(entry["owner_username"], "target")
+        self.assertEqual(entry["seen_by"], ["one"])
 
-    async def test_monitor_does_not_confirm_deleted_from_stale_numeric_peer(self):
-        user = SimpleNamespace(id=777, username="aW0ndiZWshSrDXbot",
-                               is_deleted=True)
-        live = SimpleNamespace(id=777, username="aW0ndiZWshSrDXbot",
+    async def test_monitor_treats_live_fecuker_username_as_alive(self):
+        live = SimpleNamespace(id=777, username="fecuker",
                                is_deleted=False)
-        client = SimpleNamespace(get_users=AsyncMock(side_effect=[user, live]))
+        client = SimpleNamespace(get_users=AsyncMock(return_value=live))
         watcher = monitor.TargetMonitor(
             SimpleNamespace(names=lambda: ["one"]),
             self.root / "monitors.json", AsyncMock(), asyncio.Lock(),
         )
-        result = await watcher._owner_gone(client, {
+        result = await watcher._probe_user(client, {
             "kind": "user", "owner": 777,
-            "owner_username": "aW0ndiZWshSrDXbot", "label": "@aW0ndiZWshSrDXbot",
-        })
-        self.assertFalse(result)
+            "owner_username": "fecuker", "label": "@fecuker",
+            "seen_by": ["one"],
+        }, "one")
+        self.assertIs(result, monitor.Verdict.ALIVE)
+
+    async def test_monitor_canary_arms_on_live_fecuker(self):
+        live = SimpleNamespace(id=777, username="fecuker", is_deleted=False)
+        client = SimpleNamespace(get_users=AsyncMock(return_value=live))
+
+        class Session:
+            async def __aenter__(self):
+                return client
+
+            async def __aexit__(self, *args):
+                return False
+
+        watcher = monitor.TargetMonitor(
+            SimpleNamespace(names=lambda: ["one"]),
+            self.root / "monitors.json", AsyncMock(), asyncio.Lock(),
+            "@fecuker",
+        )
+        with patch.object(watcher, "_named_session", return_value=Session()):
+            self.assertTrue(await watcher._refresh_canary(force=True))
+        client.get_users.assert_awaited_once_with("fecuker")
+        self.assertTrue(watcher._canary_ok)
+
+    async def test_monitor_unseen_session_cannot_vote_gone(self):
+        deleted = SimpleNamespace(id=777, username=None, is_deleted=True)
+        client = SimpleNamespace(get_users=AsyncMock(return_value=deleted))
+        watcher = monitor.TargetMonitor(
+            SimpleNamespace(names=lambda: ["one", "two"]),
+            self.root / "monitors.json", AsyncMock(), asyncio.Lock(),
+        )
+        result = await watcher._probe_user(client, {
+            "kind": "user", "owner": 777, "owner_username": "",
+            "label": "target", "seen_by": ["one"],
+        }, "two")
+        self.assertIs(result, monitor.Verdict.UNKNOWN)
+
+    async def test_monitor_live_vote_overrides_gone_votes(self):
+        notify = AsyncMock()
+        watcher = monitor.TargetMonitor(
+            SimpleNamespace(names=lambda: ["one", "two", "three"]),
+            self.root / "monitors.json", notify, asyncio.Lock(),
+        )
+        entry = {
+            "chat_id": 2, "kind": "user", "target": "@fecuker",
+            "owner": 777, "owner_username": "fecuker", "label": "@fecuker",
+            "seen_by": ["one", "two", "three"], "gone_rounds": 1,
+            "probe_status": "suspect",
+        }
+        watcher.items = [entry]
+
+        class Session:
+            async def __aenter__(self):
+                return object()
+
+            async def __aexit__(self, *args):
+                return False
+
+        async def verdict(_client, _entry, name):
+            return (monitor.Verdict.ALIVE if name == "three"
+                    else monitor.Verdict.GONE)
+
+        with patch.object(watcher, "_refresh_canary", AsyncMock(return_value=True)), \
+                patch.object(watcher, "_named_session", side_effect=lambda _name: Session()), \
+                patch.object(watcher, "_safe_probe", side_effect=verdict):
+            await watcher._sweep()
+        notify.assert_not_awaited()
+        self.assertEqual(entry["gone_rounds"], 0)
+        self.assertEqual(entry["probe_status"], monitor.Verdict.ALIVE.value)
+
+    async def test_monitor_needs_two_three_session_rounds(self):
+        notify = AsyncMock()
+        watcher = monitor.TargetMonitor(
+            SimpleNamespace(names=lambda: ["one", "two", "three"]),
+            self.root / "monitors.json", notify, asyncio.Lock(),
+        )
+        entry = {
+            "chat_id": 2, "kind": "user", "target": "@gone",
+            "owner": 777, "owner_username": "gone", "label": "@gone",
+            "seen_by": ["one", "two", "three"], "gone_rounds": 0,
+            "probe_status": monitor.Verdict.ALIVE.value,
+        }
+        watcher.items = [entry]
+
+        class Session:
+            async def __aenter__(self):
+                return object()
+
+            async def __aexit__(self, *args):
+                return False
+
+        with patch.object(watcher, "_refresh_canary", AsyncMock(return_value=True)), \
+                patch.object(watcher, "_named_session", side_effect=lambda _name: Session()), \
+                patch.object(watcher, "_safe_probe", AsyncMock(return_value=monitor.Verdict.GONE)):
+            await watcher._sweep()
+            notify.assert_not_awaited()
+            self.assertEqual(entry["gone_rounds"], 1)
+            await watcher._sweep()
+        notify.assert_awaited_once_with(entry)
+        self.assertEqual(watcher.items, [])
 
     def test_monitor_requires_three_confirmation_sessions(self):
         self.assertEqual(monitor.CONFIRM_SESSIONS, 3)
+        self.assertEqual(monitor.CONFIRM_ROUNDS, 2)
 
     def test_monitor_resets_old_state_once(self):
         monitors = self.root / "monitors.json"
