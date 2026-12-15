@@ -7,6 +7,7 @@ reporting.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import json
 import re
@@ -20,6 +21,8 @@ log = logging.getLogger("complaint")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 MODEL = "openai/gpt-oss-20b"
 TIMEOUT = aiohttp.ClientTimeout(total=30)
+MAX_ATTEMPTS = 3
+RETRYABLE_STATUSES = {408, 409, 425, 429, 500, 502, 503, 504}
 
 REASON_GUIDANCE = {
     "spam": "unwanted advertising, repeated solicitation, or automated spam",
@@ -98,14 +101,70 @@ class DraftError(Exception):
 
 def _parse_variants(text: str) -> list[str]:
     """Accept strict JSON first, then recover simple numbered model output."""
+    text = (text or "").strip()
     try:
         value = json.loads(text)
         if isinstance(value, list):
             return [str(item) for item in value if isinstance(item, str)]
     except (TypeError, ValueError):
         pass
+    # Models often wrap valid JSON in ```json ... ``` despite the instruction.
+    fenced = re.search(r"```(?:json)?\s*(\[.*?\])\s*```", text,
+                       re.I | re.S)
+    if fenced:
+        try:
+            value = json.loads(fenced.group(1))
+            if isinstance(value, list):
+                return [str(item) for item in value if isinstance(item, str)]
+        except (TypeError, ValueError):
+            pass
+    # Recover an array surrounded by a short explanation.
+    start, end = text.find("["), text.rfind("]")
+    if start >= 0 and end > start:
+        try:
+            value = json.loads(text[start:end + 1])
+            if isinstance(value, list):
+                return [str(item) for item in value if isinstance(item, str)]
+        except (TypeError, ValueError):
+            pass
     rows = re.split(r"(?:^|\n)\s*(?:\d+[.)]|[-•])\s*", text.strip())
     return [row.strip() for row in rows if row.strip()]
+
+
+def _fallback_variants(reason: str, language: str, count: int) -> list[str]:
+    """Return usable neutral drafts when the provider is unavailable.
+
+    This is deliberately factual and does not claim that a violation was proven.
+    It keeps the user flow usable during a transient Groq outage.
+    """
+    category = _reason_context(reason)
+    if language == "ru":
+        base = (
+            f"В сообщении видны признаки категории «{category}». "
+            "Прошу проверить содержание на соответствие правилам Telegram "
+            "и принять меры, если нарушение подтвердится."
+        )
+        variants = [
+            base,
+            f"Прошу проверить это сообщение: оно может относиться к категории «{category}». "
+            "При подтверждении нарушения примените предусмотренные правилами меры.",
+            f"Обратите внимание на содержание сообщения по категории «{category}». "
+            "Пожалуйста, проведите проверку и примите решение по результатам.",
+        ]
+    else:
+        base = (
+            f"The message shows content related to {category}. "
+            "Please review it against Telegram's rules and take appropriate action "
+            "if a violation is confirmed."
+        )
+        variants = [
+            base,
+            f"Please review this message because it may involve {category}. "
+            "Apply the appropriate rule-based action if the violation is confirmed.",
+            f"The message should be checked for {category}. "
+            "Please investigate and decide on the appropriate action.",
+        ]
+    return variants[:count]
 
 
 async def generate_variants(message_text: str, reason: str = "",
@@ -129,28 +188,45 @@ async def generate_variants(message_text: str, reason: str = "",
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
     }
+    data = None
+    last_error = "Ошибка соединения с Groq."
     try:
         async with aiohttp.ClientSession(timeout=TIMEOUT) as session:
-            async with session.post(GROQ_URL, json=payload, headers=headers) as resp:
-                if resp.status != 200:
-                    raise DraftError(f"Groq отклонил запрос (HTTP {resp.status}).")
-                data = await resp.json(content_type=None)
-    except TimeoutError:
-        raise DraftError("Истекло время ожидания ответа Groq.") from None
-    except aiohttp.ClientError:
-        raise DraftError("Ошибка соединения с Groq.") from None
-    except ValueError:
-        raise DraftError("Groq вернул некорректный JSON.") from None
+            for attempt in range(MAX_ATTEMPTS):
+                try:
+                    async with session.post(GROQ_URL, json=payload,
+                                            headers=headers) as resp:
+                        if resp.status != 200:
+                            last_error = ("Истекло время ожидания ответа Groq."
+                                          if resp.status == 408
+                                          else f"Groq отклонил запрос (HTTP {resp.status}).")
+                            if resp.status not in RETRYABLE_STATUSES:
+                                raise DraftError(last_error)
+                        else:
+                            data = await resp.json(content_type=None)
+                            break
+                except (asyncio.TimeoutError, TimeoutError):
+                    last_error = "Истекло время ожидания ответа Groq."
+                except aiohttp.ClientError:
+                    last_error = "Ошибка соединения с Groq."
+                except ValueError:
+                    last_error = "Groq вернул некорректный JSON."
+                if attempt + 1 < MAX_ATTEMPTS:
+                    await asyncio.sleep(0.7 * (2 ** attempt))
+    except DraftError:
+        raise
+    if data is None:
+        log.warning("Groq unavailable after %s attempts", MAX_ATTEMPTS)
+        return _fallback_variants(reason, language, count)
 
     try:
         choice = data["choices"][0]
-        if choice.get("finish_reason") == "length":
-            raise DraftError("Groq вернул незавершённый текст.")
         text = choice["message"]["content"]
     except (AttributeError, KeyError, IndexError, TypeError):
-        raise DraftError("Неожиданный формат ответа Groq.") from None
+        log.warning("Groq returned an unexpected response shape")
+        return _fallback_variants(reason, language, count)
     if not isinstance(text, str) or not text.strip():
-        raise DraftError("Groq вернул пустой ответ.")
+        return _fallback_variants(reason, language, count)
 
     variants: list[str] = []
     for candidate in _parse_variants(text):
@@ -162,7 +238,12 @@ async def generate_variants(message_text: str, reason: str = "",
         if len(variants) >= count:
             break
     if len(variants) < count:
-        raise DraftError("Модель вернула недостаточно корректных вариантов.")
+        log.warning("Groq returned %s/%s usable variants; using fallback", len(variants), count)
+        fallback = _fallback_variants(reason, language, count)
+        variants.extend(item for item in fallback
+                        if item.casefold() not in {value.casefold() for value in variants})
+    if len(variants) < count:
+        raise DraftError("Не удалось подготовить текст обращения.")
     return variants
 
 
