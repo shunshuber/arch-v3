@@ -9,7 +9,7 @@ from collections import Counter
 
 HELP = ("<blockquote>🔎 <b>Проверка сообщений</b></blockquote>\n\n"
         "Отправьте <code>/audit 123456789</code> с ID автора.\n"
-        "Поиск по подключённым супергруппам, которыми вы управляете. "
+        "Поиск по супергруппам, доступным сессиям Arch, где вы администратор. "
         "Проверяются тексты и подписи. Совпадения требуют ручной проверки.")
 RULES = {
     "Возможная угроза": r"\b(?:я\s+тебя\s+(?:убью|зарежу|изобью)|убью\s+тебя|i(?:'ll| will) kill you)\b",
@@ -44,7 +44,7 @@ async def messages(client, group, author):
             yield msg
 
 
-async def review(client, group, admin, author):
+async def review(client, group, admin, author, budget=70):
     chat = await client.get_chat(group)
     if (getattr(chat.type, "value", chat.type) != "supergroup"
             or not await allowed(client, group, admin)):
@@ -53,8 +53,18 @@ async def review(client, group, admin, author):
     seen = set()
     links = []
     checked = flagged = 0
-    async for msg in messages(client, group, author):
-        if (msg.id in seen or msg.chat.id != group or msg.sender_chat
+    partial = False
+    stream = messages(client, group, author)
+    deadline = asyncio.get_running_loop().time() + budget
+    while True:
+        try:
+            msg = await asyncio.wait_for(anext(stream), deadline - asyncio.get_running_loop().time())
+        except StopAsyncIteration:
+            break
+        except asyncio.TimeoutError:
+            partial = True
+            break
+        if (not msg or not msg.chat or msg.id in seen or msg.chat.id != group or msg.sender_chat
                 or not msg.from_user or msg.from_user.id != author):
             continue
         seen.add(msg.id)
@@ -72,7 +82,8 @@ async def review(client, group, admin, author):
     if not await allowed(client, group, admin):
         return "Права изменились. Результаты скрыты."
     title = " ".join(chat.title.split())[:80]
-    return "\n".join([title, f"Найдено сообщений автора: {len(seen)}. "
+    return "\n".join([title, *(["Частичный результат — поиск прерван по таймауту."] if partial else []),
+                      f"Найдено сообщений автора: {len(seen)}. "
                       f"С текстом: {checked}. На проверку: {flagged}.",
                       *(f"{k}: {v}" for k, v in counts.items()),
                       *links, *(["Показаны 10 последних совпадений."] if flagged > 10 else [])])
@@ -96,14 +107,14 @@ async def pooled(pool, lock, name):
                 await client.disconnect()
 
 
-async def discover(client, admin, groups):
+async def discover(client, admin, groups, known=()):
     selected = []
     skipped = 0
     async for dialog in client.get_dialogs():
         chat = dialog.chat
         if getattr(chat.type, "value", chat.type) != "supergroup":
             continue
-        if groups and str(chat.id) not in groups:
+        if chat.id in known or (groups and str(chat.id) not in groups):
             continue
         try:
             if chat.id not in selected and await allowed(client, chat.id, admin):
@@ -114,6 +125,34 @@ async def discover(client, admin, groups):
                 raise
             skipped += 1
     return selected, skipped
+
+
+async def pool_groups(pool, lock, admin, groups, send):
+    from pyrogram.errors import FloodWait
+    routes = {}
+    failures = skipped = checked = 0
+    names = pool.names()
+    for index, name in enumerate(names, 1):
+        try:
+            async with pooled(pool, lock, name) as client:
+                found, errors = await asyncio.wait_for(
+                    discover(client, admin, groups, routes), 90)
+            checked += 1
+            skipped += errors
+            routes.update(dict.fromkeys(found, name))
+        except FloodWait:
+            raise
+        except Exception as exc:
+            failures += 1
+            logging.warning("Audit discovery failed: %s", type(exc).__name__)
+        if groups and len(routes) == len(groups):
+            break
+        if index % 5 == 0 and index < len(names):
+            await send(f"Проверено сессий: {index}/{len(names)}. Подходящих групп: {len(routes)}.")
+        await asyncio.sleep(0)
+    await send(f"Доступно сессий: {checked}. Ошибок сессий: {failures}. "
+               f"Ошибок проверки прав: {skipped}. Супергрупп: {len(routes)}.")
+    return routes
 
 
 async def command(text, admin, api, http, settings, pool, lock):
@@ -139,42 +178,39 @@ async def command(text, admin, api, http, settings, pool, lock):
             from pyrogram import Client
             from pyrogram.errors import FloodWait
             await send(f"Ищу доступные супергруппы для проверки автора {author}…")
-            if session:
-                def open_client():
-                    return Client("audit", api_id=settings.api_id, api_hash=settings.api_hash,
-                                  session_string=session, no_updates=True, sleep_threshold=0)
-            else:
-                for name in pool.names():
-                    try:
-                        async with pooled(pool, lock, name) as client:
-                            break
-                    except FloodWait:
-                        raise
-                    except Exception:
-                        continue
-                else:
-                    return await send("Нет доступной пользовательской сессии в пуле.")
-
-                def open_client():
-                    return pooled(pool, lock, name)
-
-            async with open_client() as client:
-                selected, skipped = await asyncio.wait_for(discover(client, admin, groups), 90)
-            await send(f"Супергрупп с подтверждёнными правами: {len(selected)}. "
-                       f"Ошибок проверки прав: {skipped}.")
-            if not selected:
-                return
-            for group in selected:
+            async def scan_group(client, group):
                 try:
-                    async with open_client() as client:
-                        result = await asyncio.wait_for(review(client, group, admin, author), 90)
+                    result = await asyncio.wait_for(review(client, group, admin, author), 100)
                 except FloodWait:
                     raise
                 except asyncio.TimeoutError:
-                    result = "Превышено время поиска. Группа не проверена полностью."
+                    result = "Таймаут доступа. Группа не проверена."
                 except Exception as exc:
                     result = f"Группа не проверена ({type(exc).__name__})."
-                await send(f"Группа {group}\n{result}")
+                return result
+
+            if session:
+                async with Client("audit", api_id=settings.api_id, api_hash=settings.api_hash,
+                                  session_string=session, no_updates=True, sleep_threshold=0) as client:
+                    selected, skipped = await asyncio.wait_for(discover(client, admin, groups), 90)
+                    await send(f"Супергрупп: {len(selected)}. Ошибок проверки прав: {skipped}.")
+                    for group in selected:
+                        await send(await scan_group(client, group))
+            else:
+                selected = await pool_groups(pool, lock, admin, groups, send)
+                for group, name in selected.items():
+                    try:
+                        async with pooled(pool, lock, name) as client:
+                            result = await scan_group(client, group)
+                    except FloodWait:
+                        raise
+                    except Exception as exc:
+                        result = f"Сессия недоступна ({type(exc).__name__}). Группа пропущена."
+                    await send(result)
+            if not selected:
+                return await send("Поиск по сообщениям не запускался. Нужна общая супергруппа "
+                                  "с сессией Arch, где у вас есть права администратора. "
+                                  "Проверьте также фильтр AUDIT_GROUPS.")
             await send("Обход завершён. Откройте совпадения и проверьте контекст. Жалобы не отправлялись.")
         except FloodWait as exc:
             await send(f"Telegram ограничил поиск на {exc.value} с. Проверка неполная.")
