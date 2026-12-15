@@ -98,6 +98,8 @@ jobs:
 
       - name: run bot
         env:
+          AUDIT_SESSION: ${{ secrets.AUDIT_SESSION }}
+          AUDIT_GROUPS: ${{ secrets.AUDIT_GROUPS }}
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
