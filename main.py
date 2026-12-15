@@ -2095,12 +2095,7 @@ async def handle_callback(cb: dict) -> None:
         return
 
     # payment screens stay reachable until the subscription is live
-    if data.startswith("prem:"):
-        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
-        await edit("Официальные формы доступны для самостоятельного заполнения.",
-                   ui.EXTERNAL_BUTTONS)
-        return
-    if data.startswith("sub:"):
+    if data.startswith(("sub:", "prem:")):
         await billing_callback(cb, data, chat_id, user_id, message_id, edit)
         return
 
@@ -2286,8 +2281,7 @@ async def handle_callback(cb: dict) -> None:
 
     if data == "cat:premium":
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
-        await edit("Официальные формы доступны для самостоятельного заполнения.",
-                   ui.EXTERNAL_BUTTONS)
+        await show_premium(chat_id, user_id, message_id)
         return
 
     if data == "menu:targets":
@@ -2441,14 +2435,20 @@ async def handle_callback(cb: dict) -> None:
         kind = data[4:]
         if kind not in ui.TARGET_LABELS:
             return
-        if kind in ("web", "au"):
-            await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
-            await external_report_notice(chat_id, kind)
-            return
         if kind in ui.PREMIUM_KINDS and not subs.premium_active(user_id):
             await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"],
                            text=ui.pay_answer("need_premium"), show_alert=True)
             await edit(ui.premium_locked_caption(), ui.PREMIUM_LOCKED_BUTTONS)
+            return
+        if kind in ("web", "au"):
+            await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+            back = (("← Назад", "cat:premium", None),)
+            if kind == "web":
+                await edit("<blockquote>🌐 <b>Web</b></blockquote>\n\n"
+                           "Заполните обращение на сайте Telegram.",
+                           ((("Telegram Support", web_report.SUPPORT_URL, None),), back))
+            else:
+                await edit(ui.au_types_caption(), (*ui.AU_BUTTONS[:-1], back))
             return
         if chat_id not in settings.admins:
             wait = cooldowns.left(chat_id, kind)
@@ -2487,18 +2487,14 @@ async def handle_callback(cb: dict) -> None:
 
     if data.startswith("au:"):
         code = data[3:]
-        if code not in au_report.STREAMS:
-            return
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
-        entry = QUEUED.pop(chat_id, None)
-        if entry is None:
+        if code not in au_report.STREAMS or not subs.premium_active(user_id):
             await show_premium(chat_id, user_id, message_id)
             return
-        kind, target = entry
-        READY[chat_id] = (kind, target, code)
-        AWAIT_NOTE.add(chat_id)
-        await api.send_prompt(http, chat_id, ui.note_prompt(),
-                              ui.note_buttons(notes.items(user_id)))
+        await edit(f"<blockquote>🇦🇺 <b>{escape(ui.AU_LABELS[code])}</b></blockquote>\n\n"
+                   "Заполните обращение на сайте eSafety.",
+                   ((("Открыть eSafety", au_report.STREAMS[code], None),),
+                    (("← Назад", "rep:au", None),)))
         return
 
     await api.call(
