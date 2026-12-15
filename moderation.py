@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import unicodedata
+from contextlib import asynccontextmanager
 from collections import Counter
 
 HELP = ("<blockquote>🔎 <b>Проверка сообщений</b></blockquote>\n\n"
@@ -77,7 +78,45 @@ async def review(client, group, admin, author):
                       *links, *(["Показаны 10 последних совпадений."] if flagged > 10 else [])])
 
 
-async def command(text, admin, api, http, settings):
+@asynccontextmanager
+async def pooled(pool, lock, name):
+    async with lock:
+        if name not in pool.names():
+            raise RuntimeError("session unavailable")
+        client = pool.client(name)
+        try:
+            if not await asyncio.wait_for(client.connect(), 25):
+                raise RuntimeError("session not authorized")
+            client.me = await asyncio.wait_for(client.get_me(), 15)
+            if not client.me or client.me.is_bot:
+                raise RuntimeError("user session required")
+            yield client
+        finally:
+            if client.is_connected:
+                await client.disconnect()
+
+
+async def discover(client, admin, groups):
+    selected = []
+    skipped = 0
+    async for dialog in client.get_dialogs():
+        chat = dialog.chat
+        if getattr(chat.type, "value", chat.type) != "supergroup":
+            continue
+        if groups and str(chat.id) not in groups:
+            continue
+        try:
+            if chat.id not in selected and await allowed(client, chat.id, admin):
+                selected.append(chat.id)
+        except Exception as exc:
+            from pyrogram.errors import FloodWait
+            if isinstance(exc, FloodWait):
+                raise
+            skipped += 1
+    return selected, skipped
+
+
+async def command(text, admin, api, http, settings, pool, lock):
     global _running
 
     async def send(body):
@@ -89,8 +128,8 @@ async def command(text, admin, api, http, settings):
         return await send("Пример команды с числовым ID автора — /audit 123456789")
     groups = list(dict.fromkeys(os.getenv("AUDIT_GROUPS", "").replace(",", " ").split()))
     session = os.getenv("AUDIT_SESSION", "").strip()
-    if not session or not groups or any(not re.fullmatch(r"-100[1-9][0-9]{0,11}", g) for g in groups):
-        return await send("Настройте AUDIT_SESSION и AUDIT_GROUPS (ID супергрупп через запятую).")
+    if any(not re.fullmatch(r"-100[1-9][0-9]{0,11}", g) for g in groups):
+        return await send("Проверьте AUDIT_GROUPS. Нужны ID супергрупп через запятую.")
     if _running and not _running.done():
         return await send("Уже идёт проверка. Дождитесь её завершения.")
     author = int(match[1])
@@ -99,30 +138,48 @@ async def command(text, admin, api, http, settings):
         try:
             from pyrogram import Client
             from pyrogram.errors import FloodWait
-            await send(f"Проверяю сообщения автора {author}. Групп в списке: {len(groups)}.")
-            async with Client("audit", api_id=settings.api_id, api_hash=settings.api_hash,
-                              session_string=session, in_memory=True, no_updates=True,
-                              sleep_threshold=0) as client:
-                pending = set(groups)
-                async for dialog in client.get_dialogs():
-                    pending.discard(str(dialog.chat.id))
-                    if not pending:
-                        break
-                for group in groups:
-                    if group in pending:
-                        await send(f"Группа {group} отсутствует в диалогах сессии. Пропущена.")
-                        continue
+            await send(f"Ищу доступные супергруппы для проверки автора {author}…")
+            if session:
+                def open_client():
+                    return Client("audit", api_id=settings.api_id, api_hash=settings.api_hash,
+                                  session_string=session, no_updates=True, sleep_threshold=0)
+            else:
+                for name in pool.names():
                     try:
-                        result = await asyncio.wait_for(review(client, int(group), admin, author), 600)
-                    except FloodWait as exc:
-                        await send(f"Telegram ограничил поиск на {exc.value} с. Проверка неполная.")
-                        return
-                    except asyncio.TimeoutError:
-                        result = "Превышено время поиска. Группа не проверена полностью."
-                    except Exception as exc:
-                        result = f"Группа не проверена ({type(exc).__name__})."
-                    await send(f"Группа {group}\n{result}")
+                        async with pooled(pool, lock, name) as client:
+                            break
+                    except FloodWait:
+                        raise
+                    except Exception:
+                        continue
+                else:
+                    return await send("Нет доступной пользовательской сессии в пуле.")
+
+                def open_client():
+                    return pooled(pool, lock, name)
+
+            async with open_client() as client:
+                selected, skipped = await asyncio.wait_for(discover(client, admin, groups), 90)
+            await send(f"Супергрупп с подтверждёнными правами: {len(selected)}. "
+                       f"Ошибок проверки прав: {skipped}.")
+            if not selected:
+                return
+            for group in selected:
+                try:
+                    async with open_client() as client:
+                        result = await asyncio.wait_for(review(client, group, admin, author), 90)
+                except FloodWait:
+                    raise
+                except asyncio.TimeoutError:
+                    result = "Превышено время поиска. Группа не проверена полностью."
+                except Exception as exc:
+                    result = f"Группа не проверена ({type(exc).__name__})."
+                await send(f"Группа {group}\n{result}")
             await send("Обход завершён. Откройте совпадения и проверьте контекст. Жалобы не отправлялись.")
+        except FloodWait as exc:
+            await send(f"Telegram ограничил поиск на {exc.value} с. Проверка неполная.")
+        except asyncio.TimeoutError:
+            await send("Поиск групп прерван по таймауту. Проверка неполная.")
         except Exception as exc:
             logging.warning("Admin review interrupted: %s", type(exc).__name__)
             await send("Проверка прервана. Проверьте сессию и доступ к Telegram.")

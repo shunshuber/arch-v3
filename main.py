@@ -1281,7 +1281,7 @@ async def handle_message(msg: dict) -> None:
     if text.split(maxsplit=1)[:1] == ["/audit"]:
         if (chat.get("type") == "private" and chat_id == author.get("id")
                 and user_id in settings.admins):
-            await moderation.command(text, user_id, api, http, settings)
+            await moderation.command(text, user_id, api, http, settings, pool, session_lock)
         return
     log.info("rx message %s in %s: %r", msg["message_id"], chat_id, text[:80])
     if chat_id != user_id:
