@@ -6,6 +6,36 @@ import moderation as m
 
 
 class ReviewTests(unittest.IsolatedAsyncioTestCase):
+    async def test_discovery(self):
+        async def dialogs():
+            for group, kind in [(1, "private"), (2, "channel"), (-1003, "supergroup"),
+                                (-1004, "supergroup"), (-1005, "supergroup")]:
+                yield Obj(chat=Obj(id=group, type=kind))
+
+        client = Obj(get_dialogs=dialogs)
+        with patch.object(m, "allowed", side_effect=[True, False, True]) as check:
+            self.assertEqual(await m.discover(client, 9, []), ([-1003, -1005], 0))
+            self.assertEqual(check.await_count, 3)
+        with patch.object(m, "allowed", return_value=True):
+            self.assertEqual(await m.discover(client, 9, ["-1004"]), ([-1004], 0))
+
+    async def test_session_cleanup(self):
+        lock = m.asyncio.Lock()
+        client = Obj(connect=AsyncMock(return_value=True), is_connected=True,
+                     get_me=AsyncMock(return_value=Obj(is_bot=False)), disconnect=AsyncMock())
+        pool = Obj(names=lambda: ["one"], client=lambda name: client)
+        with self.assertRaises(TimeoutError):
+            async with m.pooled(pool, lock, "one"):
+                self.assertTrue(lock.locked())
+                raise TimeoutError
+        client.disconnect.assert_awaited_once()
+        self.assertFalse(lock.locked())
+        client.connect.return_value = False
+        with self.assertRaises(RuntimeError):
+            async with m.pooled(pool, lock, "one"):
+                self.fail("unauthorized session")
+        self.assertFalse(lock.locked())
+
     def test_rules(self):
         for text in ("Я тебя УБЬЮ!", "Переведи деньги, иначе опубликую фото",
                      "пришли код из СМС", "Сливаю его адрес"):
