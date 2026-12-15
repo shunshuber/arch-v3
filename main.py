@@ -135,6 +135,8 @@ READY: dict[int, tuple[str, str, str]] = {}
 AWAIT_NOTE: set[int] = set()
 # generated complaint text waiting for confirmation
 GENERATED: dict[int, str] = {}
+GENERATED_VARIANTS: dict[int, list[str]] = {}
+GENERATED_LANGUAGE: dict[int, str] = {}
 # chat_id -> payment method, set when the user is typing a custom term
 AWAIT_DAYS: dict[int, str] = {}
 # chats waiting for a promo code or a new template text
@@ -1454,6 +1456,10 @@ async def handle_message(msg: dict) -> None:
         READY.pop(chat_id, None)
         AWAIT_NOTE.discard(chat_id)
         GENERATED.pop(chat_id, None)
+        GENERATED_VARIANTS.pop(chat_id, None)
+        GENERATED_LANGUAGE.pop(chat_id, None)
+        GENERATED_VARIANTS.pop(chat_id, None)
+        GENERATED_LANGUAGE.pop(chat_id, None)
         AWAIT_PROMO.discard(chat_id)
         AWAIT_TEMPLATE.discard(chat_id)
         AWAIT_PROMO_NEW.pop(chat_id, None)
@@ -1476,6 +1482,10 @@ async def handle_message(msg: dict) -> None:
         READY.pop(chat_id, None)
         AWAIT_NOTE.discard(chat_id)
         GENERATED.pop(chat_id, None)
+        GENERATED_VARIANTS.pop(chat_id, None)
+        GENERATED_LANGUAGE.pop(chat_id, None)
+        GENERATED_VARIANTS.pop(chat_id, None)
+        GENERATED_LANGUAGE.pop(chat_id, None)
         await show_paywall(chat_id, user_id)
         return
 
@@ -1763,7 +1773,7 @@ async def _run_job(chat_id: int, target: str, kind: str, reason: str,
 
     use_cooldown = chat_id not in settings.admins
     if use_cooldown:
-        wait = cooldowns.left(chat_id, kind)
+        wait = cooldowns.left(chat_id, kind, target)
         if wait > 0:
             await api.call(http, "sendMessage", chat_id=chat_id,
                            text=ui.cooldown_caption(kind, wait),
@@ -1820,7 +1830,7 @@ async def _run_job(chat_id: int, target: str, kind: str, reason: str,
     async def on_step(done: int, count: int, step_result: dict) -> None:
         nonlocal cooldown_started
         if use_cooldown and not cooldown_started:
-            cooldowns.hit(chat_id, kind)
+            cooldowns.hit(chat_id, kind, target)
             cooldown_started = True
         state["done"] = done
         if count:
@@ -2301,8 +2311,19 @@ async def handle_callback(cb: dict) -> None:
         return
 
     if data == "note:gen":
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        if READY.get(chat_id) is None:
+            await edit(ui.target_caption(), ui.TARGET_BUTTONS)
+            return
+        await edit(ui.language_caption(), ui.LANGUAGE_BUTTONS)
+        return
+
+    if data.startswith("note:lang:"):
+        language = data.rsplit(":", 1)[-1]
+        if language not in ("ru", "en"):
+            language = "en"
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"],
-                       text="Генерирую текст...")
+                       text="Генерирую три варианта...")
         entry = READY.get(chat_id)
         if entry is None:
             await edit(ui.target_caption(), ui.TARGET_BUTTONS)
@@ -2312,10 +2333,12 @@ async def handle_callback(cb: dict) -> None:
                                   text="⏳ Генерирую текст жалобы...", parse_mode="HTML")
         GENERATED.pop(chat_id, None)
         error = "Не удалось получить текст сообщения."
-        generated = ""
+        generated: list[str] = []
         try:
             async with session_lock:
-                generated = await report.generate_note(pool, target, kind, reason)
+                generated = await report.generate_note(
+                    pool, target, kind, reason, language=language, variants=3
+                )
         except complaint.DraftError as exc:
             error = str(exc)
         except Exception as exc:
@@ -2336,15 +2359,37 @@ async def handle_callback(cb: dict) -> None:
             await api.call(http, "sendMessage", chat_id=chat_id,
                            text=sanitize(f"{error} Ничего не отправлено.", limit=300))
             return
-        GENERATED[chat_id] = generated
+        GENERATED_VARIANTS[chat_id] = generated
+        GENERATED_LANGUAGE[chat_id] = language
+        GENERATED[chat_id] = generated[0]
         AWAIT_NOTE.discard(chat_id)
-        await edit(ui.generated_note_caption(generated), ui.GENERATED_NOTE_BUTTONS)
+        await edit(ui.generated_note_caption(generated[0], 1, len(generated), language),
+                   ui.GENERATED_NOTE_BUTTONS)
+        return
+
+    if data.startswith("note:v:"):
+        try:
+            index = int(data.rsplit(":", 1)[-1])
+        except ValueError:
+            index = -1
+        variants = GENERATED_VARIANTS.get(chat_id) or []
+        if not 0 <= index < len(variants):
+            await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"],
+                           text="Вариант больше недоступен.", show_alert=True)
+            return
+        GENERATED[chat_id] = variants[index]
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        await edit(ui.generated_note_caption(
+            variants[index], index + 1, len(variants),
+            GENERATED_LANGUAGE.get(chat_id, "en")), ui.GENERATED_NOTE_BUTTONS)
         return
 
     if data == "note:send":
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
         entry = READY.pop(chat_id, None)
         generated = GENERATED.pop(chat_id, "")
+        GENERATED_VARIANTS.pop(chat_id, None)
+        GENERATED_LANGUAGE.pop(chat_id, None)
         AWAIT_NOTE.discard(chat_id)
         if entry is None or not generated:
             await edit(ui.target_caption(), ui.TARGET_BUTTONS)
@@ -2353,15 +2398,21 @@ async def handle_callback(cb: dict) -> None:
         await start_job(chat_id, target, kind, reason, generated)
         return
 
-    if data == "note:back":
+    if data in ("note:back", "note:edit"):
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        current = GENERATED.get(chat_id, "")
         GENERATED.pop(chat_id, None)
+        GENERATED_VARIANTS.pop(chat_id, None)
+        GENERATED_LANGUAGE.pop(chat_id, None)
         entry = READY.get(chat_id)
         if entry is None:
             await edit(ui.target_caption(), ui.TARGET_BUTTONS)
             return
         AWAIT_NOTE.add(chat_id)
-        await api.send_prompt(http, chat_id, ui.note_prompt(),
+        prompt = (f"✏️ Отправьте отредактированный текст:\n\n"
+                  f"<blockquote>{escape(current)}</blockquote>"
+                  if current else ui.note_prompt())
+        await api.send_prompt(http, chat_id, sanitize(prompt, limit=3500),
                               ui.note_buttons(notes.items(user_id)))
         return
 
@@ -2369,6 +2420,8 @@ async def handle_callback(cb: dict) -> None:
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
         AWAIT_NOTE.discard(chat_id)
         GENERATED.pop(chat_id, None)
+        GENERATED_VARIANTS.pop(chat_id, None)
+        GENERATED_LANGUAGE.pop(chat_id, None)
         entry = READY.pop(chat_id, None)
         if entry is None:
             return

@@ -7,6 +7,7 @@ State lives in a json file so it survives a workflow restart.
 from __future__ import annotations
 
 import time
+import hashlib
 from pathlib import Path
 
 from config import settings
@@ -33,23 +34,35 @@ def _save(data: dict) -> None:
     )
 
 
-def left(user_id: int, method: str) -> int:
-    """Seconds still left on this method for this user, 0 when free."""
+def _target_key(target: str) -> str:
+    digest = hashlib.sha256((target or "").strip().casefold().encode()).hexdigest()[:20]
+    return "target:" + digest
+
+
+def left(user_id: int, method: str, target: str = "") -> int:
+    """Seconds left on the method or exact target for this user."""
     data = _load()
-    ts = (data.get(str(user_id)) or {}).get(method)
-    try:
-        ts = float(ts)
-    except (TypeError, ValueError):
-        return 0
-    remain = int(CD_SECONDS - (time.time() - ts))
-    return remain if remain > 0 else 0
+    bucket = data.get(str(user_id)) or {}
+    keys = [method]
+    if target:
+        keys.append(_target_key(target))
+    remains = []
+    for key in keys:
+        try:
+            ts = float(bucket.get(key))
+        except (TypeError, ValueError):
+            continue
+        remains.append(max(0, int(CD_SECONDS - (time.time() - ts))))
+    return max(remains, default=0)
 
 
-def hit(user_id: int, method: str) -> None:
+def hit(user_id: int, method: str, target: str = "") -> None:
     """Stamp the use; call only after the launch is accepted."""
     data = _load()
     bucket = data.setdefault(str(user_id), {})
     bucket[method] = time.time()
+    if target:
+        bucket[_target_key(target)] = time.time()
     # drop dead stamps so the file does not grow forever
     cutoff = time.time() - CD_SECONDS
     for uid, methods in list(data.items()):

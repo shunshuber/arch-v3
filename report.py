@@ -305,7 +305,9 @@ async def _report_message(client, request, peer, msg_id: int, reason_key: str,
 
         if isinstance(result, types.ReportResultAddComment):
             comment = (note or "").strip() or REASON_NOTES.get(reason_key, "Нарушение правил платформы.")
-            await client.invoke(request(**args, option=result.option, message=comment))
+            final = await client.invoke(request(**args, option=result.option, message=comment))
+            if not isinstance(final, types.ReportResultReported):
+                raise ValueError("сервер не подтвердил отправку обращения")
             return
 
         if isinstance(result, types.ReportResultChooseOption):
@@ -404,7 +406,9 @@ async def _fetch_public_message_text(target: str) -> str:
     return re.sub(r"\s+", " ", unescape(text)).strip()[:3000]
 
 
-async def generate_note(pool: SessionPool, target: str, kind: str, reason_key: str) -> str:
+async def generate_note(pool: SessionPool, target: str, kind: str,
+                        reason_key: str, language: str = "en",
+                        variants: int = 3) -> list[str]:
     """Generate a complaint text for the note step."""
     message_text = ""
     if kind_for_target(kind, target) == "message":
@@ -413,7 +417,9 @@ async def generate_note(pool: SessionPool, target: str, kind: str, reason_key: s
             log.warning("message content unavailable; refusing to generate from template")
             return ""
     context = message_text or f"Target type: {kind_for_target(kind, target)}."
-    return await complaint.generate(context, reason=reason_key)
+    return await complaint.generate_variants(
+        context, reason=reason_key, language=language, count=variants
+    )
 
 
 async def run(

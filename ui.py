@@ -35,12 +35,21 @@ BUTTONS: tuple[Row, ...] = (
 
 CATEGORY_BUTTONS: tuple[Row, ...] = (
     (("\U0001f4e6 \u0411\u0430\u0437\u043e\u0432\u044b\u0435", "cat:basic", "primary"),
-     ("\U0001f48e \u041f\u0440\u0435\u043c\u0438\u0443\u043c", "cat:premium", "primary")),
+     ("Официальные формы", "cat:premium", "primary")),
     (("\u2190 \u041d\u0430\u0437\u0430\u0434", "menu:home", None),),
 )
 
 # registry of methods that are sold separately from the base term
-PREMIUM_KINDS: frozenset[str] = frozenset({"web", "au"})
+PREMIUM_KINDS: frozenset[str] = frozenset()
+
+EXTERNAL_BUTTONS: tuple[Row, ...] = (
+    (("Telegram Support", "https://telegram.org/support", None),),
+    (("eSafety — ребёнок", "https://form.esafety.gov.au/esc/?portal=1", None),),
+    (("eSafety — взрослый", "https://form.esafety.gov.au/aca/?portal=1", None),),
+    (("eSafety — интимные изображения", "https://form.esafety.gov.au/iba/?portal=1", None),),
+    (("eSafety — незаконный контент", "https://form.esafety.gov.au/irc/?portal=1", None),),
+    (("← Назад", "menu:start", None),),
+)
 
 PREMIUM_OFFER = (
     "<blockquote>\U0001f48e <b>\u041f\u0440\u0435\u043c\u0438\u0443\u043c</b></blockquote>\n\n"
@@ -1195,19 +1204,37 @@ def note_buttons(items: list[dict]) -> tuple[Row, ...]:
     return tuple(rows)
 
 
-def generated_note_caption(text: str) -> str:
+def language_caption() -> str:
+    return sanitize(
+        "<blockquote>🌐 <b>Язык текста</b></blockquote>\n\n"
+        "Выберите язык для трёх вариантов обращения.", limit=1024)
+
+
+LANGUAGE_BUTTONS: tuple[Row, ...] = (
+    (("🇷🇺 Русский", "note:lang:ru", "primary"),
+     ("🇬🇧 English", "note:lang:en", None)),
+    (("← Назад", "note:back", None),),
+)
+
+
+def generated_note_caption(text: str, index: int = 1, total: int = 3,
+                           language: str = "en") -> str:
     body = (
-        "<blockquote>🤖 <b>Сгенерированный текст</b></blockquote>\n\n"
+        f"<blockquote>🤖 <b>Вариант {index} из {total}</b></blockquote>\n\n"
         f"<blockquote>{escape(text)}</blockquote>\n\n"
-        "Отправить этот текст в жалобу?"
+        f"Язык: {'русский' if language == 'ru' else 'English'}\n"
+        "Выберите вариант или отредактируйте этот текст."
     )
     return sanitize(body, limit=3500)
 
 
 GENERATED_NOTE_BUTTONS: tuple[Row, ...] = (
     (("✅ Отправить", "note:send", "primary"),),
-    (("🔄 Перегенерировать", "note:gen", None),),
-    (("✏️ Ввести свой", "note:back", None),),
+    (("1️⃣ Вариант 1", "note:v:0", None),
+     ("2️⃣ Вариант 2", "note:v:1", None),
+     ("3️⃣ Вариант 3", "note:v:2", None)),
+    (("✏️ Редактировать", "note:edit", None),),
+    (("🔄 Заново", "note:gen", None),),
     (("⏭ Без текста", "note:skip", None),),
 )
 
