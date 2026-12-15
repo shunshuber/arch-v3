@@ -6,6 +6,42 @@ import moderation as m
 
 
 class ReviewTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pool_skips_empty_and_deduplicates(self):
+        from contextlib import asynccontextmanager
+        from pyrogram.enums import ChatType
+        groups = {"first": [], "second": [-1001], "third": [-1001, -1002]}
+
+        @asynccontextmanager
+        async def open_session(pool, lock, name):
+            async def dialogs():
+                for group in groups[name]:
+                    yield Obj(chat=Obj(id=group, type=ChatType.SUPERGROUP))
+            yield Obj(get_dialogs=dialogs)
+
+        with patch.object(m, "pooled", open_session), patch.object(m, "allowed", return_value=True):
+            routes = await m.pool_groups(Obj(names=lambda: list(groups)), None, 7, [], AsyncMock())
+            self.assertEqual(routes, {-1001: "second", -1002: "third"})
+
+    async def test_partial_history(self):
+        async def stream(*args):
+            yield Obj(id=15, chat=Obj(id=-100123), sender_chat=None, from_user=Obj(id=9),
+                      text="Я тебя убью", date=datetime.now())
+            await m.asyncio.sleep(5)
+
+        client = AsyncMock()
+        client.get_chat.return_value = Obj(type="supergroup", title="Example")
+        with patch.object(m, "allowed", return_value=True), patch.object(m, "messages", stream):
+            result = await m.review(client, -100123, 8, 9, budget=0.05)
+            self.assertIn("Частичный", result)
+            self.assertIn("https://t.me/c/123/15", result)
+
+    async def test_empty_pool(self):
+        api = AsyncMock()
+        with patch.dict(m.os.environ, {"AUDIT_SESSION": "", "AUDIT_GROUPS": ""}):
+            await m.command("/audit 123", 8, api, None, None, Obj(names=lambda: []), m.asyncio.Lock())
+            await m._running
+        self.assertIn("не запускался", api.call.await_args.kwargs["text"])
+
     async def test_discovery(self):
         async def dialogs():
             for group, kind in [(1, "private"), (2, "channel"), (-1003, "supergroup"),
