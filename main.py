@@ -46,6 +46,7 @@ import referrals
 import report
 import subs
 import ui
+import moderation
 import users
 import au_report
 import web_report
@@ -1277,6 +1278,11 @@ async def handle_message(msg: dict) -> None:
     author = msg.get("from") or {}
     user_id = author.get("id") or chat_id
     text = (msg.get("text") or msg.get("caption") or "").strip()
+    if text.split(maxsplit=1)[:1] == ["/audit"]:
+        if (chat.get("type") == "private" and chat_id == author.get("id")
+                and user_id in settings.admins):
+            await moderation.command(text, user_id, api, http, settings)
+        return
     log.info("rx message %s in %s: %r", msg["message_id"], chat_id, text[:80])
     if chat_id != user_id:
         await api.call(http, "sendMessage", chat_id=chat_id,
@@ -2010,6 +2016,8 @@ async def handle_callback(cb: dict) -> None:
         if data in ("admin:menu", "admin:stats"):
             AWAIT_PROMO_NEW.pop(chat_id, None)
             await edit(ui.admin_caption(admin_stats()), ui.ADMIN_BUTTONS)
+        elif data == "admin:audit":
+            await edit(moderation.HELP, ((("← В панель", "admin:menu", None),),))
         elif data == "admin:dash":
             await edit(ui.admin_dash_caption(admin_dashboard()), ui.DASH_BUTTONS)
         elif data == "admin:proxies":

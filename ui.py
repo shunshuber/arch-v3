@@ -823,6 +823,7 @@ def admin_caption(stats: dict) -> str:
 
 
 ADMIN_BUTTONS: tuple[Row, ...] = (
+    (("🔎 Проверка сообщений", "admin:audit", None),),
     (("📊 Обновить", "admin:stats", "primary"),),
     (("📈 Статистика", "admin:dash", "primary"),),
     (
