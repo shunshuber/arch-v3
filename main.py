@@ -15,6 +15,7 @@ import re
 import signal
 import socket
 import tarfile
+import tempfile
 import time
 from datetime import datetime
 from html import escape
@@ -169,9 +170,9 @@ def notice_link(entry: dict) -> str:
 
 
 async def notify_gone(entry: dict) -> None:
-    """Send monitor deletions to their dedicated log and interested users."""
+    """Deliver availability notices to each intended recipient."""
     if http is None:
-        return
+        raise RuntimeError("Bot API is unavailable")
     owner = entry.get("chat_id")
     subscribers = list(entry.get("subscribers") or ([owner] if owner else []))
     # one log-channel notice, one operator notice, one per subscriber — a set
@@ -179,20 +180,23 @@ async def notify_gone(entry: dict) -> None:
     targets = ({settings.monitor_log_channel_id} | set(settings.admins)
                | set(subscribers)) - {0, None}
     title = monitoring.gone_title(entry)
-    delivered = 0
+    delivered = set(entry.get("notified_ids") or [])
     for target in targets:
+        if target in delivered:
+            continue
         initiator = None if target in subscribers else (owner or None)
         try:
             await api.call(http, "sendMessage", chat_id=target,
                            text=ui.monitor_gone(entry["label"], initiator,
                                                 notice_link(entry), title),
                            parse_mode="HTML")
-            delivered += 1
+            delivered.add(target)
+            entry["notified_ids"] = sorted(delivered)
         except Exception:
             log.exception("deletion notice failed for %s", entry["label"])
-    if not delivered:
-        raise RuntimeError(f"deletion notice was not delivered for {entry['label']}")
-    events.watch_gone(entry["label"], notice_link(entry))
+    if targets - delivered:
+        raise RuntimeError(f"deletion notice remains pending for {entry['label']}")
+    events.watch_gone(entry["label"], notice_link(entry), title)
 
 
 watcher = monitoring.TargetMonitor(
@@ -1739,6 +1743,9 @@ async def start_job(chat_id: int, target: str, kind: str, reason: str,
 
 async def _run_job(chat_id: int, target: str, kind: str, reason: str,
                    note: str = "") -> None:
+    if kind in ("web", "au"):
+        await external_report_notice(chat_id, kind, reason)
+        return
     if kind != "web":
         kind = report.kind_for_target(kind, target)
 
@@ -1837,7 +1844,7 @@ async def _run_job(chat_id: int, target: str, kind: str, reason: str,
         else:
             async with session_lock:
                 result = await report.run(pool, target, kind, reason, note, on_step)
-                await start_monitor(chat_id, target, kind)
+            await start_monitor(chat_id, target, kind)
     finally:
         state["finished"] = True
         anim.cancel()
@@ -1867,11 +1874,22 @@ async def _run_job(chat_id: int, target: str, kind: str, reason: str,
                        result["total"])
 
 
+async def external_report_notice(chat_id: int, kind: str, reason: str = "") -> None:
+    """Direct external complaints to the official form without submitting data."""
+    url = (au_report.STREAMS.get(reason, au_report.BASE)
+           if kind == "au" else web_report.SUPPORT_URL)
+    if http is not None:
+        await api.call(
+            http, "sendMessage", chat_id=chat_id, parse_mode="HTML",
+            text=f'Откройте <a href="{escape(url, quote=True)}">официальную форму</a> '
+                 "и укажите достоверные данные. Автоматическая отправка отключена.",
+        )
+
+
 def write_log(target: str, kind: str, reason: str, result: dict,
               detailed: bool = False, case_id: str = "") -> Path:
-    settings.logs_dir.mkdir(exist_ok=True)
+    settings.logs_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    path = settings.logs_dir / f"report_{stamp}.txt"
 
     lines = [
         "ARCH V3 — отчёт об обработке",
@@ -1893,8 +1911,12 @@ def write_log(target: str, kind: str, reason: str, result: dict,
         mark = "ok" if entry["ok"] else f"ошибка: {entry['error']}"
         lines.append(f"{name}  {mark}")
 
-    path.write_text("\n".join(line for line in lines if line) + "\n",
-                    encoding="utf-8")
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=settings.logs_dir,
+        prefix=f"report_{stamp}_", suffix=".txt", delete=False,
+    ) as stream:
+        path = Path(stream.name)
+        stream.write("\n".join(line for line in lines if line) + "\n")
     return path
 
 
@@ -2055,7 +2077,12 @@ async def handle_callback(cb: dict) -> None:
         return
 
     # payment screens stay reachable until the subscription is live
-    if data.startswith(("sub:", "prem:")):
+    if data.startswith("prem:"):
+        await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+        await edit("Официальные формы доступны для самостоятельного заполнения.",
+                   ui.EXTERNAL_BUTTONS)
+        return
+    if data.startswith("sub:"):
         await billing_callback(cb, data, chat_id, user_id, message_id, edit)
         return
 
@@ -2206,8 +2233,9 @@ async def handle_callback(cb: dict) -> None:
             await edit(ui.target_caption(), ui.TARGET_BUTTONS)
             return
         kind, _target = entry
-        if kind == "au":
-            await edit(ui.au_types_caption(), ui.AU_BUTTONS)
+        if kind in ("web", "au"):
+            QUEUED.pop(chat_id, None)
+            await external_report_notice(chat_id, kind)
         else:
             await edit(ui.reason_caption(), ui.REASON_BUTTONS)
         return
@@ -2240,7 +2268,8 @@ async def handle_callback(cb: dict) -> None:
 
     if data == "cat:premium":
         await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
-        await show_premium(chat_id, user_id, message_id)
+        await edit("Официальные формы доступны для самостоятельного заполнения.",
+                   ui.EXTERNAL_BUTTONS)
         return
 
     if data == "menu:targets":
@@ -2350,6 +2379,10 @@ async def handle_callback(cb: dict) -> None:
     if data.startswith("rep:"):
         kind = data[4:]
         if kind not in ui.TARGET_LABELS:
+            return
+        if kind in ("web", "au"):
+            await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"])
+            await external_report_notice(chat_id, kind)
             return
         if kind in ui.PREMIUM_KINDS and not subs.premium_active(user_id):
             await api.call(http, "answerCallbackQuery", callback_query_id=cb["id"],

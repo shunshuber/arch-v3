@@ -17,8 +17,14 @@ async def check(target: str) -> None:
     errors: list[str] = []
 
     async def probe(name: str):
-        async with pool.client(name) as client:
+        client = pool.client(name)
+        try:
+            if not await client.connect():
+                raise RuntimeError("session is not authorized")
             return await client.get_users(username)
+        finally:
+            if client.is_connected:
+                await client.disconnect()
 
     for name in names:
         try:

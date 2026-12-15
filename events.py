@@ -181,10 +181,10 @@ def watch_started(uid: int, label: str) -> None:
          f"<b>Статус:</b> под наблюдением")
 
 
-def watch_gone(label: str, link: str = "") -> None:
+def watch_gone(label: str, link: str = "", title: str = "Объект больше недоступен") -> None:
     target = (f'<a href="{escape(link, quote=True)}">{escape(label)}</a>'
               if link else escape(label))
-    push(f"{_head('Цель удалена')}\n\n<b>Объект:</b> {target}")
+    push(f"{_head(title)}\n\n<b>Объект:</b> {target}")
 
 
 def allow_changed(actor: int, value: str, added: bool) -> None:
