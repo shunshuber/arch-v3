@@ -1,0 +1,78 @@
+name: state-dump
+
+# One-shot: restore the encrypted state cache, decrypt it with STATE_KEY,
+# extract the subscription store, and re-encrypt the bundle to an RSA public
+# key held outside the repo. Read-only; nothing is written back to the cache.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: restore state cache
+        uses: actions/cache/restore@v4
+        with:
+          path: state.enc
+          key: state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            state-
+
+      - name: decrypt, filter active, repack
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ ! -f state.enc ]; then echo "no cached state found"; exit 1; fi
+          if [ -z "${STATE_KEY:-}" ]; then echo "STATE_KEY missing"; exit 1; fi
+          openssl enc -d -aes-256-cbc -pbkdf2 -in state.enc -out state.tar.gz -pass env:STATE_KEY
+          mkdir -p out
+          tar -xzf state.tar.gz -C out
+          for f in subs.json forever.json users.json payments.jsonl; do
+            if [ -f "out/$f" ]; then echo "$f $(stat -c%s "out/$f") bytes"; else echo "$f absent"; fi
+          done
+          python3 - <<'PY'
+          import json, time
+          from pathlib import Path
+
+          now = time.time()
+          subs = json.loads(Path("out/subs.json").read_text(encoding="utf-8-sig"))
+          forever = {}
+          p = Path("out/forever.json")
+          if p.exists():
+              forever = json.loads(p.read_text(encoding="utf-8-sig"))
+
+          def active(rec):
+              return (float(rec.get("until") or 0) > now
+                      or float(rec.get("premium_until") or 0) > now)
+
+          live = {k: v for k, v in subs.items() if active(v)}
+          Path("out/active.json").write_text(
+              json.dumps(live, ensure_ascii=False, indent=1), encoding="utf-8")
+          print(f"subs_total={len(subs)} active={len(live)} forever={len(forever)} now={int(now)}")
+          PY
+          tar -czf dump.tar.gz -C out subs.json forever.json users.json payments.jsonl active.json
+          cat > pub.pem <<'PEM'
+          -----BEGIN PUBLIC KEY-----
+          MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApR5OZC7FpjFMNECeL0Ys
+          QpybPMEDLvHFeXQxV/d4xRV8Q5Wy5fSiQPYKnAfjjCA5kl4UffXWmav+rFATrOni
+          srBq2rJSMrJAx5nRHpEMYY4VWS5p7Vlgy+Z6h3ExTTrfbNZ1veosy6Kf/nZ58Ygh
+          XCOm+iX0SdXQpNApjIXgdRXsLVuDbY1fEd8aaUM1w0P5v/QTpPbZiw1yOFnapUoZ
+          ESoYxvKyL9eT/jD40qc+UO6a9plU/NLAscomY7Os5qHqVIzRE/uxoED8JZdZGSrb
+          0xpxpWEOTGAYAJmOAD/mRLXaHBgBGoT9XxEKjtvridigt9KaCc14a0psDNtTXwoP
+          XQIDAQAB
+          -----END PUBLIC KEY-----
+          PEM
+          openssl smime -encrypt -binary -aes-256-cbc -in dump.tar.gz -out bundle.enc -outform PEM pub.pem
+          ls -l bundle.enc
+
+      - name: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: state-subs
+          path: bundle.enc
+          retention-days: 1
