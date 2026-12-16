@@ -55,7 +55,10 @@ jobs:
               json.dumps(live, ensure_ascii=False, indent=1), encoding="utf-8")
           print(f"subs_total={len(subs)} active={len(live)} forever={len(forever)} now={int(now)}")
           PY
-          tar -czf dump.tar.gz -C out subs.json forever.json users.json payments.jsonl active.json
+          present=(subs.json users.json payments.jsonl active.json)
+          if [ -f out/forever.json ]; then present+=(forever.json); fi
+          tar -czf dump.tar.gz -C out "${present[@]}"
+          echo "packed: ${present[*]}"
           cat > pub.pem <<'PEM'
           -----BEGIN PUBLIC KEY-----
           MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApR5OZC7FpjFMNECeL0Ys
