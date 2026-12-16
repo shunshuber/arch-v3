@@ -59,18 +59,28 @@ jobs:
           if [ -f out/forever.json ]; then present+=(forever.json); fi
           tar -czf dump.tar.gz -C out "${present[@]}"
           echo "packed: ${present[*]}"
-          cat > pub.pem <<'PEM'
-          -----BEGIN PUBLIC KEY-----
-          MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApR5OZC7FpjFMNECeL0Ys
-          QpybPMEDLvHFeXQxV/d4xRV8Q5Wy5fSiQPYKnAfjjCA5kl4UffXWmav+rFATrOni
-          srBq2rJSMrJAx5nRHpEMYY4VWS5p7Vlgy+Z6h3ExTTrfbNZ1veosy6Kf/nZ58Ygh
-          XCOm+iX0SdXQpNApjIXgdRXsLVuDbY1fEd8aaUM1w0P5v/QTpPbZiw1yOFnapUoZ
-          ESoYxvKyL9eT/jD40qc+UO6a9plU/NLAscomY7Os5qHqVIzRE/uxoED8JZdZGSrb
-          0xpxpWEOTGAYAJmOAD/mRLXaHBgBGoT9XxEKjtvridigt9KaCc14a0psDNtTXwoP
-          XQIDAQAB
-          -----END PUBLIC KEY-----
+          cat > cert.pem <<'PEM'
+          -----BEGIN CERTIFICATE-----
+          MIIDDzCCAfegAwIBAgIUP4KjjPTC0Z4AMHbw/Jm+2z3c1qAwDQYJKoZIhvcNAQEL
+          BQAwFzEVMBMGA1UEAwwMYXJjaC12MyBkdW1wMB4XDTI2MTIxNjE5MDA1OVoXDTI3
+          MDExNTE5MDA1OVowFzEVMBMGA1UEAwwMYXJjaC12MyBkdW1wMIIBIjANBgkqhkiG
+          9w0BAQEFAAOCAQ8AMIIBCgKCAQEApR5OZC7FpjFMNECeL0YsQpybPMEDLvHFeXQx
+          V/d4xRV8Q5Wy5fSiQPYKnAfjjCA5kl4UffXWmav+rFATrOnisrBq2rJSMrJAx5nR
+          HpEMYY4VWS5p7Vlgy+Z6h3ExTTrfbNZ1veosy6Kf/nZ58YghXCOm+iX0SdXQpNAp
+          jIXgdRXsLVuDbY1fEd8aaUM1w0P5v/QTpPbZiw1yOFnapUoZESoYxvKyL9eT/jD4
+          0qc+UO6a9plU/NLAscomY7Os5qHqVIzRE/uxoED8JZdZGSrb0xpxpWEOTGAYAJmO
+          AD/mRLXaHBgBGoT9XxEKjtvridigt9KaCc14a0psDNtTXwoPXQIDAQABo1MwUTAd
+          BgNVHQ4EFgQU43CE17LbSJgU9xLOJ3ybrx0brU4wHwYDVR0jBBgwFoAU43CE17Lb
+          SJgU9xLOJ3ybrx0brU4wDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOC
+          AQEAQ1RTYnFM8yFbts/MhJWLwQR9n2RBJeit+5ceH4V75gj8Is9X7kPMAJzNXCkd
+          mavQp0cTrn1NZvcIWGwqpqT/3wCWEUp2Sn2XFJ+gNGwCpZHza3W2R9a2kR9JAWMP
+          E0wkRRm/rvyA7wiYV/WJjeCQSH2a96QWnw3FdChEkwM9I4wSkFcrnMTFWR6HptDh
+          ByGtHPgexoGWNGwdCVvxufNDDwpIz4HmUxRwyk2rcC7j40Y+ve1xC5CyOAO1E6zD
+          OFWZNoVk3vkQrURG/64n+sfX7ahkaCtaanlrXGD7y2fKQevq+q4SQ/x63JES0HC6
+          LiB1TM+TUgEnmKWKsaeSR2Kpgw==
+          -----END CERTIFICATE-----
           PEM
-          openssl smime -encrypt -binary -aes-256-cbc -in dump.tar.gz -out bundle.enc -outform PEM pub.pem
+          openssl smime -encrypt -binary -aes-256-cbc -in dump.tar.gz -out bundle.enc -outform PEM cert.pem
           ls -l bundle.enc
 
       - name: upload
