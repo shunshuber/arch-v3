@@ -1,0 +1,74 @@
+name: Dozor preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Preview duration in minutes
+        type: choice
+        options:
+          - '15'
+          - '30'
+          - '60'
+        default: '30'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: telegram-bot-polling
+  cancel-in-progress: false
+
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - name: Check out bot
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Start Telegram bot
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.DOZOR_TELEGRAM_BOT_TOKEN }}
+          DOZOR_CHANNEL_IDS: ${{ secrets.DOZOR_CHANNEL_IDS }}
+          PREVIEW_MINUTES: ${{ inputs.minutes }}
+        run: |
+          if [[ -z "$TELEGRAM_BOT_TOKEN" ]]; then
+            echo "::error::Set the DOZOR_TELEGRAM_BOT_TOKEN repository secret in GitHub Actions settings."
+            exit 1
+          fi
+
+          case "$PREVIEW_MINUTES" in
+            15|30|60) ;;
+            *) echo "::error::Invalid preview duration."; exit 2 ;;
+          esac
+
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          try:
+              ids = json.loads(os.environ["DOZOR_CHANNEL_IDS"])
+              if len(ids) != 2 or any(type(chat_id) is not int or chat_id >= 0 for chat_id in ids):
+                  raise ValueError
+          except (TypeError, ValueError):
+              raise SystemExit("Set DOZOR_CHANNEL_IDS to a JSON array with two numeric chat IDs.")
+          config_file = Path("config.json")
+          config = json.loads(config_file.read_text(encoding="utf-8"))
+          config["channels"] = [
+              {"id": chat_id, "label": f"Канал {position}"}
+              for position, chat_id in enumerate(ids, start=1)
+          ]
+          config_file.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+          PY
+
+          result=0
+          timeout --kill-after=10s "${PREVIEW_MINUTES}m" python3 -u bot.py || result=$?
+          if [[ "$result" -eq 124 ]]; then
+            echo "Preview completed."
+            exit 0
+          fi
+          exit "$result"
