@@ -1,70 +1,64 @@
-from telethon import TelegramClient, Button, events, errors, types, utils
+import asyncio, os, shlex
+from telethon import TelegramClient, Button, events, errors, types
 from telethon.sessions import StringSession
-import asyncio, os, re
 
+FIELDS={'target':'Участник','group':'Группа','speed':'WPM','text':'Текст'}
+KEYS=[[Button.inline('Участник',b'target'),Button.inline('Группа',b'group')],[Button.inline('Скорость',b'speed'),Button.inline('Текст',b'text')],[Button.inline('▶ Запуск',b'run'),Button.inline('■ Стоп',b'stop')]]
 
-API = r"""(?:"[^"]*"|'[^']*'|“[^”]*”|«[^»]*»|[^\s"'“”«»]+)"""
-CMD = re.compile(rf"\.troll\s+({API})\s+({API})\s+({API})\s+(.+)", re.DOTALL)
-QUOTES = {'"':'"', "'":"'", '“':'”', '«':'»'}
-FIELDS = {'target':'Участник','group':'Группа','speed':'Слов в минуту','text':'Текст'}
-BUTTONS = [[Button.inline('Участник',b'target'),Button.inline('Группа',b'group')],[Button.inline('Скорость',b'speed'),Button.inline('Текст',b'text')],[Button.inline('▶ Запуск',b'run'),Button.inline('■ Стоп',b'stop')],[Button.inline('Статус',b'status')]]
+def args(raw):
+    p=shlex.split(raw)
+    if len(p)<5 or p[0]!='.troll': raise ValueError('.troll "участник" "группа" "WPM" "текст"')
+    if not p[3].isdigit() or int(p[3])<1: raise ValueError('WPM должен быть больше нуля.')
+    return p[1],p[2],int(p[3]),' '.join(p[4:]).split()
 
-
-def unquote(value):
-    if value[:1] not in QUOTES: return value
-    if not value.endswith(QUOTES[value[0]]): raise ValueError('Закрой кавычки.')
-    return value[1:-1]
-
-
-def parse(raw):
-    match = CMD.fullmatch(raw.strip())
-    if not match: raise ValueError('.troll "участник" "группа" "WPM" "текст"')
-    target, group, speed, text = (unquote(x) for x in match.groups())
-    if not speed.isdecimal() or int(speed) < 1: raise ValueError('WPM должен быть целым числом больше нуля.')
-    words = text.split()
-    if not words: raise ValueError('Текст пуст.')
-    return target, group, int(speed), words
-
-
-async def entity(client, ref, want_group=False):
-    try: obj = await client.get_entity(int(ref) if ref.lstrip('-').isdigit() else ref)
-    except (ValueError, errors.RPCError): raise ValueError('Сущность не найдена или не была видна этой сессии.')
-    if want_group:
-        if isinstance(obj, types.Channel) and not (obj.megagroup or obj.gigagroup): raise ValueError('Нужна группа, а не канал.')
-        if not isinstance(obj, (types.Chat, types.Channel)): raise ValueError('Укажи группу.')
-    return await client.get_input_entity(obj)
-
+async def get_entity(c, ref, group=False):
+    try: obj=await c.get_entity(int(ref) if ref.lstrip('-').isdigit() else ref)
+    except (ValueError,errors.RPCError): raise ValueError('Сущность не найдена.')
+    if group and not isinstance(obj,(types.Chat,types.Channel)): raise ValueError('Укажи группу.')
+    return await c.get_input_entity(obj)
 
 class Panel:
-    def __init__(self, account, owner):
-        self.account, self.owner = account, owner
-        self.fields = {'target':'','group':'','speed':'30','text':''}
-        self.editing, self.job, self.last_reply = None, None, 0
-
-
+    def __init__(self,c,owner): self.c,self.owner,self.f,self.edit,self.job=c,owner,{'target':'','group':'','speed':'30','text':''},None,None
+    async def show(self,e,msg=''):
+        s=('Подключён' if self.c.is_connected() else 'Отключён')+'\n'
+        s+='\n'.join(f'{FIELDS[k]}: {self.f[k] or "—"}' for k in FIELDS)
+        await e.respond((msg+'\n\n' if msg else '')+s,buttons=KEYS,parse_mode=None)
     def stop(self):
         if self.job and not self.job.done(): self.job.cancel(); return True
         return False
-
-
-    async def show(self, event, extra=''):
-        status = 'подключён' if self.account.is_connected() else 'отключён'
-        text = f'Аккаунт {status}.\n'
-        for key, title in FIELDS.items(): text += f'{title}: {self.fields[key] or "—"}\n'
-        text += 'Отправка запускается сразу после выбора участника.'
-        if extra: text = extra + '\n\n' + text
-        await event.respond(text, buttons=BUTTONS, parse_mode=None)
-
-
-    async def on_group(self, event):
-        if not event.is_group: return
-        if event.raw_text.strip() == '.leave': return
-        if event.is_reply:
-            parent = await event.get_reply_message()
-            if parent and parent.sender_id == self.owner: self.last_reply = event.sender_id
-
-
-    async def send(self, event, args):
+    async def send(self,e,a):
         try:
-            target_ref, group_ref, wpm, words = args
-            group = await entity(self.account, group_ref, True)
+            tr,gr,wpm,words=a; group=await get_entity(self.c,gr,True); target=await get_entity(self.c,tr); uid=getattr(target,'user_id',0); reply=None; refresh=0
+            for word in words:
+                async with self.c.action(group,'typing'): await asyncio.sleep(60/wpm)
+                now=asyncio.get_running_loop().time()
+                if now>=refresh:
+                    reply=None
+                    async for m in self.c.iter_messages(group,limit=200):
+                        if m.sender_id==uid and not m.action: reply=m.id; break
+                    if reply is None: raise ValueError('Сообщение участника не найдено.')
+                    refresh=now+60
+                await self.c.send_message(group,word,reply_to=reply,parse_mode=None,link_preview=False)
+            await e.respond('Отправка завершена.',buttons=KEYS)
+        except asyncio.CancelledError: await e.respond('Остановлено.',buttons=KEYS)
+        except (ValueError,errors.RPCError) as x: await e.respond(str(x),buttons=KEYS,parse_mode=None)
+    async def handle(self,e):
+        if e.sender_id!=self.owner or e.chat_id!=self.owner:return
+        cb=isinstance(e,events.CallbackQuery.Event)
+        if cb: await e.answer()
+        raw='' if cb else e.raw_text.strip(); act=e.data.decode() if cb else raw.split(' ',1)[0] if raw else '/start'
+        if act in ('/start','start','status'): return await self.show(e)
+        if act in ('stop','.stop','/stop'): await e.respond('Остановлено.' if self.stop() else 'Активной отправки нет.',buttons=KEYS); return
+        if cb and act in FIELDS: self.edit=act; await e.respond(f'Введи {FIELDS[act]}.'); return
+        if not cb and self.edit: self.f[self.edit]=raw; self.edit=None; return await self.show(e)
+        if act in ('.troll','run'):
+            if self.job and not self.job.done(): raise ValueError('Уже идёт отправка.')
+            a=args(raw) if act=='.troll' else args(f'.troll "{self.f["target"]}" "{self.f["group"]}" "{self.f["speed"]}" "{self.f["text"]}"')
+            self.job=asyncio.create_task(self.send(e,a)); return
+        await self.show(e)
+
+async def main():
+    c=TelegramClient(StringSession(os.environ['TG_SESSION']),int(os.environ['TG_API_ID']),os.environ['TG_API_HASH'],flood_sleep_threshold=0); await c.connect(); me=await c.get_me(); owner=me.id
+    b=TelegramClient(None,int(os.environ['TG_API_ID']),os.environ['TG_API_HASH']); p=Panel(c,int(os.environ.get('TG_OWNER_ID') or owner)); b.add_event_handler(p.handle,events.NewMessage(incoming=True)); b.add_event_handler(p.handle,events.CallbackQuery()); await b.start(bot_token=os.environ['TG_BOT_TOKEN']); print('Панель запущена.',flush=True); await b.run_until_disconnected()
+
+asyncio.run(main())
