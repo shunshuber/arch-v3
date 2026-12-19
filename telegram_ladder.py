@@ -12,10 +12,28 @@ def args(raw):
     return p[1],p[2],int(p[3]),' '.join(p[4:]).split()
 
 async def get_entity(c, ref, group=False):
-    try: obj=await c.get_entity(int(ref) if ref.lstrip('-').isdigit() else ref)
-    except (ValueError,errors.RPCError): raise ValueError('Сущность не найдена.')
-    if group and not isinstance(obj,(types.Chat,types.Channel)): raise ValueError('Укажи группу.')
-    return await c.get_input_entity(obj)
+    ref=str(ref).strip()
+    if ref.startswith('@'): ref=ref[1:]
+    if ref.startswith('https://t.me/'): ref=ref.rstrip('/').split('/')[-1]
+    try:
+        obj=None
+        if ref.lstrip('-').isdigit():
+            ident=int(ref)
+            wanted=abs(ident)
+            if str(ident).startswith('-100'): wanted=int(str(ident)[4:])
+            async for dialog in c.iter_dialogs():
+                ent=dialog.entity
+                if getattr(ent,'id',None) in (ident,wanted):
+                    obj=ent
+                    break
+            if obj is None: obj=await c.get_entity(ident)
+        else:
+            obj=await c.get_entity(ref)
+    except (ValueError,errors.RPCError):
+        raise ValueError(f'Сущность не найдена: {ref}. Укажи @username или корректный ID.')
+    if group and not isinstance(obj,(types.Chat,types.Channel)):
+        raise ValueError('Укажи группу или канал, а не пользователя.')
+    return obj
 
 class Panel:
     def __init__(self,c,owner): self.c,self.owner,self.f,self.edit,self.job=c,owner,{'target':'','group':'','speed':'30','text':''},None,None
@@ -28,7 +46,12 @@ class Panel:
         return False
     async def send(self,e,a):
         try:
-            tr,gr,wpm,words=a; group=await get_entity(self.c,gr,True); target=await get_entity(self.c,tr); uid=getattr(target,'user_id',0); reply=None; refresh=0
+            tr,gr,wpm,words=a
+            group=await get_entity(self.c,gr,True)
+            target=await get_entity(self.c,tr)
+            uid=getattr(target,'id',None)
+            if uid is None: raise ValueError('Не удалось определить ID участника.')
+            reply=None; refresh=0
             for word in words:
                 async with self.c.action(group,'typing'): await asyncio.sleep(60/wpm)
                 now=asyncio.get_running_loop().time()
@@ -36,7 +59,7 @@ class Panel:
                     reply=None
                     async for m in self.c.iter_messages(group,limit=200):
                         if m.sender_id==uid and not m.action: reply=m.id; break
-                    if reply is None: raise ValueError('Сообщение участника не найдено.')
+                    if reply is None: raise ValueError('Сообщение участника не найдено в этой группе.')
                     refresh=now+60
                 await self.c.send_message(group,word,reply_to=reply,parse_mode=None,link_preview=False)
             await e.respond('Отправка завершена.',buttons=KEYS)
@@ -58,7 +81,11 @@ class Panel:
         await self.show(e)
 
 async def main():
-    c=TelegramClient(StringSession(os.environ['TG_SESSION']),int(os.environ['TG_API_ID']),os.environ['TG_API_HASH'],flood_sleep_threshold=0); await c.connect(); me=await c.get_me(); owner=me.id
-    b=TelegramClient(None,int(os.environ['TG_API_ID']),os.environ['TG_API_HASH']); p=Panel(c,int(os.environ.get('TG_OWNER_ID') or owner)); b.add_event_handler(p.handle,events.NewMessage(incoming=True)); b.add_event_handler(p.handle,events.CallbackQuery()); await b.start(bot_token=os.environ['TG_BOT_TOKEN']); print('Панель запущена.',flush=True); await b.run_until_disconnected()
+    c=TelegramClient(StringSession(os.environ['TG_SESSION']),int(os.environ['TG_API_ID']),os.environ['TG_API_HASH'],flood_sleep_threshold=0)
+    await c.connect(); me=await c.get_me(); owner=me.id
+    b=TelegramClient(None,int(os.environ['TG_API_ID']),os.environ['TG_API_HASH'])
+    p=Panel(c,int(os.environ.get('TG_OWNER_ID') or owner))
+    b.add_event_handler(p.handle,events.NewMessage(incoming=True)); b.add_event_handler(p.handle,events.CallbackQuery())
+    await b.start(bot_token=os.environ['TG_BOT_TOKEN']); print('Панель запущена.',flush=True); await b.run_until_disconnected()
 
 asyncio.run(main())
