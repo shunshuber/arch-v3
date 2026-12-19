@@ -1,4 +1,4 @@
-import asyncio, os, shlex
+import asyncio, os, shlex, random
 from telethon import TelegramClient, Button, events, errors, types
 from telethon.sessions import StringSession
 
@@ -44,7 +44,8 @@ class Panel:
             if uid is None: raise ValueError('Не удалось определить ID участника.')
             reply=None; refresh=0
             for word in words:
-                async with self.c.action(group,'typing'): await asyncio.sleep(60/wpm)
+                delay=60/wpm+random.uniform(0.08,0.22)
+                async with self.c.action(group,'typing'): await asyncio.sleep(delay)
                 now=asyncio.get_running_loop().time()
                 if now>=refresh:
                     reply=None
